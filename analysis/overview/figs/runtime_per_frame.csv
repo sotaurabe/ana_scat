@@ -1,0 +1,9 @@
+phase,label,sec,n_calls
+P2,trim: FITS→CSV (1 frame),0.11461883410811424,1
+P3,medn: median of 10 frames,0.7507887911051512,10
+P4,dsub: dark subtraction (1 frame),0.17015804210677743,1
+P5,fdiv: flat division (1 frame),0.5730769583024085,1
+P6,onedim: trace+extraction (1 frame),1.0350263332948089,1
+P7,"wave: wavelength cal (1 frame, no network)",0.09219166729599237,1
+P9,spec: flux cal (1 frame),0.17074979143217206,1
+P7,"SkyCoord.from_name (network, 1 call)",2.626212041825056,1

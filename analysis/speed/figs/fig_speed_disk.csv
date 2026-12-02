@@ -1,0 +1,4 @@
+version,fits_MB,intermediate_MB
+改善前 (v7),1158,1138
+"改善後 (v8, 図あり)",1158,20
+"改善後 (v8, --no-plots)",1158,12

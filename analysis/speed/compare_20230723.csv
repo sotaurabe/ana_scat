@@ -1,0 +1,6 @@
+kind,n_files,n_missing_in_v8,index_same,max_abs,max_rel
+1dim,0,0,True,0.0,0.0
+1dim_comp,0,0,True,0.0,0.0
+1dim_sky,0,0,True,0.0,0.0
+wave,0,0,True,0.0,0.0
+spec,0,0,True,0.0,0.0

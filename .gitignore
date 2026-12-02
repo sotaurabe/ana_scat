@@ -1,0 +1,36 @@
+# 観測データ・解析の出力・大きなモデルはリポジトリに入れない（ホワイトリスト方式）
+/*
+!/.gitignore
+!/README.md
+!/requirements.txt
+!/docs/
+!/script/
+!/analysis/
+
+# script: 現行版（v6〜v8 系）と依存モジュールだけを入れる
+/script/*
+!/script/anascat_v7.py
+!/script/anascat_v8.py
+!/script/anapy_commands/
+/script/anapy_commands/*
+!/script/anapy_commands/df_info_v5.py
+!/script/anapy_commands/mkspec_v6.py
+!/script/anapy_commands/mkspec_v7.py
+!/script/anapy_commands/wavecal_atlas.py
+!/script/anapy_commands/telluric_corr.py
+!/script/anapy_commands/func_standard_cal.py
+!/script/anapy_commands/anaew_v6.py
+!/script/anapy_commands/modelfit_*.npy
+!/script/anapy_commands/data/
+
+# analysis: 解析・作図スクリプトと記録（md）、図と図の数値（png / csv）は入れる。
+# 大気透過率の元モデル・テンプレート・中間出力は入れない
+/analysis/telluric/model/*
+!/analysis/telluric/model/*.py
+/analysis/telluric/template/
+/analysis/**/*.log
+/analysis/**/*.html
+/analysis/**/media_ids.json
+/analysis/skyline/sky_stack_*.csv
+__pycache__/
+.DS_Store

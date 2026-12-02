@@ -1,0 +1,262 @@
+"""大気吸収線（O2 B, H2O 7200, O2 A）で、天体フレームの波長のずれ δ を測って補正する。
+
+背景（analysis/telluric/LOGIC.md）
+  comp で較正した波長は、星の光に対して夜ごとに 1〜2.4 Å（Hα）ずれ、さらに波長に比例する目盛りの違い
+  （約 −2 Å / 1000 Å）がある。大気の吸収線は地上で付くので、静止波長が分かっている「星の光の中の目盛り」になる。
+
+定義
+  δ(λ) = 較正後の波長 − 正しい波長（δ > 0 なら赤い側にずれている）
+  3 帯の δ を帯の波長に対して直線で当て、Hα まで外挿する:
+      δ(λ) = δ₀ + δ₁ (λ − 6562.8 Å)
+  補正:  λ_corr = λ_comp − δ(λ_comp)（観測者の系で。そのあと太陽系重心補正を掛ける）
+
+帯ごとのモデル（フレームごと）
+  F(x) = C(x) · ∫ T_O2(λ)^a1 T_H2O(λ)^a2 P(x | λ + δ) dλ / ∫ P(x | λ + δ) dλ
+    P(x|λ) は comp で決めた線の形（wavecal_atlas）、C は画素の 2 次式（線形に解く）。
+    δ, a1, a2 は格子で探す。外れ値（宇宙線など）は 4σ で除く。δ の誤差は χ²(δ) の放物線から。
+  透過率: HITRAN2020（Gordon et al. 2022）からの line-by-line 計算（SCAT の気圧）。
+          data/telluric_lbl_scat.npz（analysis/telluric/model/make_lbl.py で作成）
+
+補正のしかた（mode）
+  'night' … 夜の全フレームの帯ごとの中央値で直線を引き、全フレームに同じ δ(λ) を当てる（既定）。
+            フレームごとの δ のばらつきは雑音と同程度（LOGIC.md 10 章）なので、夜で平均した方が精度が良い
+            （Hα で 1 枚 ±0.3 Å → 夜 ±0.03〜0.1 Å）。
+  'frame' … フレームごとの 3 帯の直線で補正する（夜の中でずれが変わる疑いがあるとき用）。
+  'trend' … 帯ごとの δ を夜の中の時刻の 1 次式で当て（外れ値は 4σ で除く）、各フレームの時刻での 3 帯の値から直線を引く。
+            夜の中でずれがゆっくり変わる場合用（2023-07-23 では Hα で +0.27 ± 0.06 Å/h の変化が見えた）。
+  'off'   … 補正しない（comp だけ）。測定と記録は行う。
+
+誤差の分け方（telluric_night.csv）
+  ・夜で共通の誤差: err_night_stat_A（帯ごとの中央値の誤差を直線の外挿に伝えたもの）と
+                    err_extrap_sys_A（3 帯を通る 2 次式と直線の Hα での差。外挿の形の不確かさの目安）
+    → 同じ夜のフレームどうしの比較（静穏時との相対速度など）には効かない。
+  ・フレームごとに変わる部分: sigma_frame_A（フレームの δ(Hα) の夜の値からのばらつき）と、その雑音からの期待値
+    → 夜の中で本当にずれが動いているかの目安。
+"""
+import os
+import numpy as np
+import pandas as pd
+
+from anapy_commands import wavecal_atlas as wa
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TRANS_FILE = os.path.join(HERE, 'data', 'telluric_lbl_scat.npz')
+C_KMS = 299792.458
+HA = 6562.8
+BANDS = {'O2_B': (6820.0, 6960.0), 'H2O_7200': (7120.0, 7380.0), 'O2_A': (7540.0, 7740.0)}
+LAM_C = {'O2_B': 6890.0, 'H2O_7200': 7250.0, 'O2_A': 7640.0}     # 帯の吸収の重心のおよその波長 [Å]
+BIN_A = 0.05                                     # 透過率を a 乗したあとに平均する刻み [Å]
+A_GRID = np.geomspace(0.3, 8.0, 14)              # 深さの倍率（エアマスと水蒸気量の違いを吸収する）
+A_GRID_H2O_IN_O2 = np.geomspace(0.3, 8.0, 8)
+D_COARSE = np.arange(-6.0, 6.01, 0.5)            # δ の粗い格子 [Å]
+D_FINE_HALF, D_FINE_STEP = 0.8, 0.1              # 最小の周りの細かい格子
+CLIP = 4.0
+KERNEL_HALF_PIX, KERNEL_STEP_PIX = 20.0, 0.005   # 線の形の表の範囲と刻み [pix]
+
+_TRANS = None
+
+
+def _trans():
+    global _TRANS
+    if _TRANS is None:
+        z = np.load(TRANS_FILE)
+        _TRANS = {b: (z[b + '_lam'], np.log(z[b + '_tO2'].astype(float)), np.log(z[b + '_tH2O'].astype(float))) for b in BANDS}
+    return _TRANS
+
+
+def _band_setup(sol, x, band, lo, hi):
+    lam_t, l1, l2 = _trans()[band]
+    m = (lam_t > lo - 40) & (lam_t < hi + 40)
+    lam_f, l1, l2 = lam_t[m], l1[m], l2[m]
+    nb = max(int(round(BIN_A / np.median(np.diff(lam_f)))), 1)
+    n = len(lam_f) // nb * nb
+    lam_b = lam_f[:n].reshape(-1, nb).mean(1)
+    l1, l2 = l1[:n], l2[:n]
+    has1, has2 = (l1 < -1e-3).sum() > 1e-3 * n, (l2 < -1e-3).sum() > 1e-3 * n
+    g1 = A_GRID if has1 else [1.0]
+    g2 = (A_GRID_H2O_IN_O2 if has1 else A_GRID) if has2 else [1.0]
+    combos = [(a1, a2) for a1 in g1 for a2 in g2]
+    # (nbin, ncombo): O2^a1·H2O^a2 を BIN_A ごとに平均
+    TB = np.stack([np.exp(a1 * l1 + a2 * l2).reshape(-1, nb).mean(1) for a1, a2 in combos], axis=1)
+    W, sL, sR, f, sw = sol['basis']['shape'](0.5 * (lo + hi))
+    # 線の形は（画素 − 中心）だけの関数なので、細かい表を 1 回作って引く（毎回 erf を計算するより 10 倍以上速い）
+    uu = np.arange(-KERNEL_HALF_PIX, KERNEL_HALF_PIX + 1e-9, KERNEL_STEP_PIX)
+    tab = wa.profile(uu, 0.0, W, sL, sR, f, sw)
+
+    def kernel(delta):
+        p = sol['lam2pix'](lam_b + delta)            # 正しい波長 λ の光が落ちる画素
+        K = np.interp(x[:, None] - p[None, :], uu, tab, left=0.0, right=0.0)
+        return K / K.sum(1, keepdims=True)
+    return TB, combos, kernel
+
+
+def _chi2_all(MM, y, U, ok):
+    """MM: (nx, ncombo) の各列 M について、y ≈ M·(U c) を c について最小二乗で解いた χ² を一度に計算する。"""
+    w = ok.astype(float)
+    G = np.einsum('xc,xa,xb->cab', MM ** 2 * w[:, None], U, U)        # (nc, 3, 3)
+    b = np.einsum('xc,xa->ca', MM * (w * y)[:, None], U)              # (nc, 3)
+    c = np.linalg.solve(G, b[..., None])[..., 0]
+    fit = MM * (U @ c.T)                                              # (nx, nc)
+    return np.sum(((y[:, None] - fit) ** 2) * w[:, None], axis=0), fit
+
+
+def fit_band(sol, x, y, band):
+    """1 つの帯で δ [Å] を測る。x: 画素, y: カウント（スカイを引いた星の 1 次元スペクトル）。"""
+    lo, hi = BANDS[band]
+    lam = sol['pix2lam'](x)
+    m = (lam > lo) & (lam < hi)
+    x, y = x[m].astype(float), y[m].astype(float)
+    if len(x) < 15 or np.median(y) <= 0:
+        return None
+    TB, combos, kernel = _band_setup(sol, x, band, lo, hi)
+    u = (x - x.mean()) / (x.max() - x.min())
+    U = np.vstack([np.ones_like(u), u, u ** 2]).T
+    ok = np.ones(len(x), bool)
+    cache = {}
+
+    def profile_chi2(d, ok):
+        key = round(d, 4)
+        if key not in cache:
+            cache[key] = kernel(d) @ TB
+        c2, fit = _chi2_all(cache[key], y, U, ok)
+        j = int(np.argmin(c2))
+        return c2[j], j, fit[:, j]
+
+    for it in range(4):
+        c2c = [profile_chi2(d, ok)[0] for d in D_COARSE]
+        d0 = D_COARSE[int(np.argmin(c2c))]
+        grid = np.round(np.arange(d0 - D_FINE_HALF, d0 + D_FINE_HALF + 1e-9, D_FINE_STEP), 4)
+        prof = [profile_chi2(d, ok) for d in grid]
+        k = int(np.argmin([p[0] for p in prof]))
+        r = y - prof[k][2]
+        sig = 1.4826 * np.median(np.abs(r[ok] - np.median(r[ok])))
+        new_ok = np.abs(r) < CLIP * sig
+        if (new_ok == ok).all():
+            break
+        ok = new_ok
+    c2 = np.array([p[0] for p in prof])
+    dof = max(ok.sum() - 6, 1); s2 = c2[k] / dof
+    at_edge = not (0 < k < len(grid) - 1) or abs(grid[k]) >= 5.99
+    if 0 < k < len(grid) - 1:
+        h = D_FINE_STEP
+        den = c2[k - 1] - 2 * c2[k] + c2[k + 1]
+        d_best = grid[k] + 0.5 * h * (c2[k - 1] - c2[k + 1]) / den
+        err = np.sqrt(2 * s2 / (den / h ** 2)) if den > 0 else np.nan
+    else:
+        d_best, err = grid[k], np.nan
+    a1, a2 = combos[prof[k][1]]
+    return dict(delta_A=float(d_best), delta_err_A=float(err), depth_o2=a1, depth_h2o=a2,
+                rel_rms=float(np.sqrt(s2) / np.median(y)), n_clip=int((~ok).sum()), at_edge=bool(at_edge),
+                lam=lam[m], y=y, fit=prof[k][2], used=ok)
+
+
+def line_through(lams, ds, errs=None):
+    """帯の δ を直線 δ₀ + δ₁(λ − Hα) で当てる。戻り値 (δ₀, δ₁ [Å/Å], 共分散)。"""
+    lams, ds = np.asarray(lams, float), np.asarray(ds, float)
+    w = None if errs is None else 1.0 / np.asarray(errs, float)
+    if len(lams) < 2:
+        return np.nan, np.nan, np.full((2, 2), np.nan)
+    if len(lams) == 2:
+        d1 = (ds[1] - ds[0]) / (lams[1] - lams[0]); d0 = ds[0] + d1 * (HA - lams[0])
+        return d0, d1, np.full((2, 2), np.nan)
+    c, cov = np.polyfit(lams - HA, ds, 1, w=w, cov='unscaled')
+    return c[1], c[0], cov[::-1, ::-1]
+
+
+def measure_frame(sol, sr_source):
+    """1 フレームの 3 帯の δ と、その直線（Hα での値と傾き）。"""
+    x = sr_source.index.values.astype(float); y = sr_source.values.astype(float)
+    row = {}
+    lams, ds, es = [], [], []
+    for b in BANDS:
+        try:
+            r = fit_band(sol, x, y, b)
+        except Exception:
+            r = None
+        if r is None:
+            continue
+        for k in ['delta_A', 'delta_err_A', 'depth_o2', 'depth_h2o', 'rel_rms', 'n_clip', 'at_edge']:
+            row[f'{b}_{k}'] = r[k]
+        if not r['at_edge'] and np.isfinite(r['delta_err_A']) and r['delta_err_A'] > 0:
+            lams.append(LAM_C[b]); ds.append(r['delta_A']); es.append(r['delta_err_A'])
+    d0, d1, cov = line_through(lams, ds, es if len(es) == len(ds) else None)
+    row.update(n_band=len(lams), delta_ha_frame_A=d0, slope_frame_A_per_1000A=d1 * 1000,
+               err_ha_frame_A=np.sqrt(cov[0, 0]) if np.isfinite(cov[0, 0]) else np.nan)
+    return row
+
+
+def night_solution(frames):
+    """夜の全フレームの測定（measure_frame の行の DataFrame）から、夜で共通の δ(λ) と誤差を求める。"""
+    lams, ds, es, ns = [], [], [], []
+    for b in BANDS:
+        col = f'{b}_delta_A'
+        if col not in frames:
+            continue
+        good = frames[col].notna() & ~frames.get(f'{b}_at_edge', pd.Series(False, index=frames.index)).fillna(True).astype(bool)
+        d = frames.loc[good, col]
+        if len(d) == 0:
+            continue
+        med = float(d.median())
+        mad = 1.4826 * float(np.median(np.abs(d - med)))
+        if len(d) < 3 or mad == 0:          # 枚数が少ないときはフレームの誤差から
+            e = float(np.sqrt(np.nanmean(frames.loc[good, f'{b}_delta_err_A'] ** 2)) / np.sqrt(len(d)))
+        else:
+            e = 1.2533 * mad / np.sqrt(len(d))
+        lams.append(LAM_C[b]); ds.append(med); es.append(e); ns.append(len(d))
+    out = dict(n_frames=len(frames), **{f'{b}_median_A': v for b, v in zip([b for b in BANDS if f'{b}_delta_A' in frames], ds)})
+    if len(lams) < 2:
+        out.update(delta0_A=np.nan, delta1_A_per_1000A=np.nan, err_night_stat_A=np.nan, err_extrap_sys_A=np.nan)
+        return out
+    d0, d1, cov = line_through(lams, ds, es)
+    stat = np.sqrt(cov[0, 0]) if np.isfinite(cov[0, 0]) else float(np.max(es))
+    sys_ = np.nan
+    if len(lams) >= 3:
+        q = np.polyfit(np.array(lams) - HA, ds, 2)
+        sys_ = abs(np.polyval(q, 0.0) - d0)
+    fr = frames['delta_ha_frame_A'] - d0 if 'delta_ha_frame_A' in frames else pd.Series(dtype=float)
+    fr = fr.dropna()
+    out.update(delta0_A=d0, delta1_A_per_1000A=d1 * 1000, err_night_stat_A=stat, err_extrap_sys_A=sys_,
+               v_at_ha_kms=C_KMS * d0 / HA,
+               sigma_frame_A=float(1.4826 * np.median(np.abs(fr - fr.median()))) if len(fr) > 2 else np.nan,
+               sigma_frame_expected_A=float(np.nanmedian(frames['err_ha_frame_A'])) if 'err_ha_frame_A' in frames else np.nan)
+    return out
+
+
+def trend_solution(frames, clip=4.0):
+    """帯ごとの δ を時刻の 1 次式で当てて、各フレームの時刻での δ(Hα) と傾きを返す（mode 'trend'）。
+    戻り値: DataFrame（frames と同じ行）: delta0_A, delta1_A_per_1000A, err_stat_A と、帯ごとの時間変化 [Å/h]"""
+    t = pd.to_datetime(frames['t_mid_utc'])
+    h = ((t - t.min()).dt.total_seconds() / 3600.0).values
+    hc = h - h.mean()
+    vals, info = {}, {}
+    for b in BANDS:
+        col = f'{b}_delta_A'
+        if col not in frames:
+            continue
+        y = frames[col].values.astype(float); e = frames[f'{b}_delta_err_A'].values.astype(float)
+        ok = np.isfinite(y) & np.isfinite(e) & (e > 0) & ~frames.get(f'{b}_at_edge', pd.Series(False, index=frames.index)).fillna(True).astype(bool).values
+        if ok.sum() < 5:
+            continue
+        for it in range(5):
+            p, cov = np.polyfit(hc[ok], y[ok], 1, w=1 / e[ok], cov='unscaled')
+            r = (y - np.polyval(p, hc)) / e
+            s2 = np.sum(r[ok] ** 2) / max(ok.sum() - 2, 1)            # 誤差が過小なら広げる
+            new = ok & (np.abs(r) < clip * np.sqrt(max(s2, 1.0)))
+            if (new == ok).all():
+                break
+            ok = new
+        cov = cov * max(s2, 1.0)
+        vals[b] = (np.polyval(p, hc), np.sqrt(cov[1, 1] + hc ** 2 * cov[0, 0]))
+        info[f'{b}_slope_A_per_h'] = p[0]; info[f'{b}_slope_err_A_per_h'] = np.sqrt(cov[0, 0])
+    rows = []
+    for i in range(len(frames)):
+        lams = [LAM_C[b] for b in vals]; ds = [vals[b][0][i] for b in vals]; es = [vals[b][1][i] for b in vals]
+        d0, d1, cv = line_through(lams, ds, es)
+        rows.append(dict(delta0_A=d0, delta1_A_per_1000A=d1 * 1000, err_stat_A=np.sqrt(cv[0, 0]) if np.isfinite(cv[0, 0]) else np.nan))
+    out = pd.DataFrame(rows, index=frames.index)
+    return out, info
+
+
+def apply(lam_obs, d0, d1_per_A):
+    """λ_corr = λ − δ(λ)。λ は観測者の系（太陽系重心補正の前）の波長。"""
+    return lam_obs - (d0 + d1_per_A * (lam_obs - HA))

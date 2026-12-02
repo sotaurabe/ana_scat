@@ -1,0 +1,8 @@
+# Python 3.10 以上（動作確認: 3.13）
+numpy>=1.24        # 確認: 2.3.5
+pandas>=2.0        # 確認: 2.3.3
+scipy>=1.10        # 確認: 1.16.3
+astropy>=5.3       # 確認: 7.1.1（fits の読み込み・太陽系重心補正）
+matplotlib>=3.7    # 確認: 3.10.6
+colorama           # anascat_v7.py の表示の色（無くても動く）
+requests           # analysis/ の Confluence への図のアップロードだけで使う

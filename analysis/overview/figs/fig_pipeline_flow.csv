@@ -1,0 +1,21 @@
+phase,title,description,kind
+P1,df_info 作成,"FITS ヘッダ → 天体名・露光時間・
+中間ファイル名の表 (df_info.csv)",info
+P2,トリミング,"2D: x 500–2749, y 800–1350 を切り出し
+FITS → CSV（以降ずっと CSV）",img
+P3,メディアン合成,"dark（露光時間別）/ comp / flat /
+標準星 をピクセルごとに中央値",img
+P4,ダーク減算,星・comp・flat・標準星 − dark_median,img
+P5,フラット割り,÷ (flat_median / 全体平均),img
+P6,1 次元化,"軌跡を直線フィット → 断面のガウシアン σ で
+星 ±5σ・空 7–12σ。comp も同じ開口で和",spec
+P7,波長較正,"Step1: comp 8 本 → 3 次式
+Step2: Hα 近傍 7 本 → 1 次で補正
+Step3: 太陽系重心補正",wave
+P8,感度関数,"標準星 / モデル (13 次多項式)
+吸収線をマスクして線形補間",spec
+P9,強度較正,counts/s × 感度関数 → フラックス密度,spec
+P10,等価幅測定,"anaew_v6: テンプレート作成 → Hα の
+ガウシアン/積分で EW, flux",spec
+P11,1 日積算 (wave),mk1day_wave_fanc（リポジトリに無し）,na
+P12,1 日積算 (spec),mk1day_avespec_v2（リポジトリに無し）,na

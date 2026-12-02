@@ -1,0 +1,264 @@
+#anascat_v8.py
+
+#ver 8 2026/12/03 S. Urabe
+#           anascat_v7 と同じ結果を速く出す版（mkspec_v7.py を使う）
+#           ・Phase 2〜5（trim / median / dark 引き / flat 割り）は較正用の画像だけを作り、
+#             天体フレームは Phase 6 で fits から 1 次元化までメモリ上で続けて処理する（途中の CSV を書かない）
+#           ・Phase 6, 7 をフレームごとに並列に実行する（--jobs）
+#           ・確認用の図は --no-plots で省略できる
+#           ・各 Phase の所要時間を夜のディレクトリの anascat_time.csv に記録する
+#
+# ex) python anascat_v8.py 20230723 [--db /data/data/scat_alpy] [--telluric night] [--jobs 8] [--no-plots] [--save-2d]
+import sys
+import os
+import time
+# 並列に動かす子プロセスでは、numpy の行列計算を 1 スレッドにする（8 プロセス × 多スレッドで CPU を取り合うのを防ぐ）。
+# 子プロセスは起動時にこの環境変数を受け継いでから numpy を読み込む。
+_THREAD_VARS = ['OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'NUMEXPR_NUM_THREADS']
+from concurrent.futures import ProcessPoolExecutor
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from anapy_commands import mkspec_v7 as mkspec
+from anapy_commands import mkspec_v6
+
+# 解析パラメータ（v7 と同じ）
+PIXX_MIN, PIXX_MAX, PIXY_MIN, PIXY_MAX = 500, 2749, 800, 1350
+
+
+def wlog(name, ok=True):
+    with open('anascat.log', 'a') as f:
+        f.write(('Success to make ' if ok else 'Failed to make ') + name + '\n')
+
+
+class PhaseTimer:
+    """各 Phase の所要時間を記録する。"""
+    def __init__(self, dir_date, jobs):
+        self.dir_date, self.jobs, self.name, self.rows = dir_date, jobs, None, []
+
+    def start(self, name):
+        self.stop()
+        print('*** ' + name, flush=True)
+        self.name, self.t0 = name, time.perf_counter()
+
+    def stop(self):
+        if self.name is not None:
+            dt = time.perf_counter() - self.t0
+            self.rows.append(dict(dir_date=self.dir_date, version='v8', jobs=self.jobs, phase=self.name, sec=round(dt, 2)))
+            print('    ({:.1f} s)'.format(dt), flush=True)
+            self.name = None
+
+    def write(self, path='anascat_time.csv'):
+        self.stop()
+        if self.rows:
+            pd.DataFrame(self.rows).to_csv(path, mode='a', header=not os.path.exists(path), index=False)
+
+
+# ---------------------------------------------------------------- 並列の作業（子プロセス）
+_CAL = None
+_OPT = None
+
+
+def _init_worker(cal, opt, coords):
+    global _CAL, _OPT
+    _CAL, _OPT = cal, opt
+    import matplotlib
+    matplotlib.use('Agg')
+    from astropy.coordinates import SkyCoord
+    import astropy.units as u
+    for k, (ra, dec) in coords.items():           # 天体座標は親で 1 回だけ問い合わせて配る
+        mkspec_v6._COORD_CACHE[k] = SkyCoord(ra * u.deg, dec * u.deg)
+
+
+def _job_onedim(job):
+    """1 フレーム: fits → trim → dark 引き → flat 割り → 1 次元化。"""
+    name_flat, first_name, exp, name_trim, name_dark, name_1dim, name_1dim_comp = job
+    try:
+        if first_name is None:                     # 標準星の中央値は較正の段階で作ってある
+            arr = _CAL['std_flat']
+        else:
+            arr = mkspec.reduce_frame(first_name, exp, _CAL, PIXX_MIN, PIXX_MAX, PIXY_MIN, PIXY_MAX,
+                                      _OPT['save2d'], name_trim, name_dark, name_flat)
+        r = mkspec.onedim(arr, _CAL['rows'], _CAL['cols'], _CAL['comp_flat'], name_1dim, name_1dim_comp, plots=_OPT['plots'])
+    except RuntimeError as e:
+        r = dict(ok=False, error=str(e), redchi2_1dim=np.nan, sig1500=np.nan)
+    print(name_1dim, flush=True)
+    return name_flat, name_1dim, r
+
+
+def _job_wave(job):
+    """1 フレームを波長較正する。前のフレームの解は初期値に使わない（結果が処理の順番によらないように）。"""
+    in_wave, in_comp, date_time, exp, out_wave, star = job
+    try:
+        res, _ = mkspec.wave(in_wave, in_comp, date_time, exp, out_wave, star, telluric=_OPT['telluric'], prev=None, plots=_OPT['plots'])
+    except Exception as e:
+        print('  [wave] failed: ' + out_wave + ': ' + str(e), flush=True)
+        res = dict(name_wave=out_wave, failed=True)
+    print(out_wave, flush=True)
+    return res
+
+
+# ---------------------------------------------------------------- 本体
+def ana(dir_date, dir_DB=None, telluric='night', upto=12, jobs=None, plots=True, save2d=False, start=1):
+    jobs = jobs or max(1, min(8, (os.cpu_count() or 2) - 1))
+    if dir_DB is None:
+        for d in ['/Users/pro-tsuboi2/Desktop/Share/SCAT_QL', '/data/data/scat_alpy',
+                  '/media/tsuboilab/2eb84b7f-a4bc-4f2f-9ccf-da871371dbe6/data/scat_alpy_kari']:
+            if os.path.isdir(os.path.join(d, str(dir_date))):
+                dir_DB = d
+                break
+    print('===== {0} ===== (jobs={1}, plots={2}, telluric={3})'.format(dir_date, jobs, plots, telluric))
+    os.chdir(dir_DB)
+    T = PhaseTimer(dir_date, jobs)
+
+    # 1. df_info を作成し、File の有無を確認（v7 と同じ）
+    if start <= 1:
+        T.start('Phase1: Making df_info')
+        from anapy_commands import df_info_v5 as df_info_mod
+        df_info_mod.make(dir_date)
+        if os.path.isfile('LACK.log'):
+            return
+    os.chdir(dir_date)
+    try:
+        _run(T, dir_date, telluric, upto, jobs, plots, save2d, start)
+    finally:
+        T.write()
+        os.chdir('..')
+
+
+def _single_thread_children(jobs):
+    if jobs > 1:
+        for v in _THREAD_VARS:
+            os.environ.setdefault(v, '1')
+
+
+def _phase2to6(T, df_info, upto, jobs, opt):
+    # 2〜5. 較正用の画像（dark / comp / flat / 標準星の中央値, dark 引き, flat 割り）
+    T.start('Phase2-5: Making calibration frames (median, dark, flat)')
+    cal = mkspec.build_calibrations(df_info, PIXX_MIN, PIXX_MAX, PIXY_MIN, PIXY_MAX, save2d=opt['save2d'])
+    if upto < 6:
+        return
+    # 6. 天体フレームを fits から 1 次元化（並列）
+    T.start('Phase6: Reducing and making 1dimention data')
+    df_1dim = df_info[df_info['Name_1dim'].notnull()]
+    work = []
+    for r in df_1dim.itertuples():
+        is_median = isinstance(r.Status, float) and np.isnan(r.Status)   # 標準星の中央値の行（Status が空）
+        work.append((r.Name_flat, None if is_median else r.First_name, r._6, r.Name_trim, r.Name_dark, r.Name_1dim, r.Name_1dim_comp))
+    with ProcessPoolExecutor(max_workers=jobs, initializer=_init_worker, initargs=(cal, opt, {})) as ex:
+        res6 = list(ex.map(_job_onedim, work))
+    for name_flat, name_1dim, r in res6:
+        df_info.loc[df_info['Name_flat'] == name_flat, 'redchi2_1dim'] = r['redchi2_1dim']
+        if r['ok']:
+            df_info.loc[df_info['Name_flat'] == name_flat, '1dim_sig@1500pix'] = r['sig1500']
+            wlog(name_1dim)
+        else:
+            df_info.loc[df_info['Name_flat'] == name_flat, 'Name_1dim':] = np.nan
+            wlog(name_1dim, ok=False)
+    df_info.to_csv('df_info.csv')
+
+
+def _run(T, dir_date, telluric, upto, jobs, plots, save2d, start=1):
+    _single_thread_children(jobs)
+    df_info = pd.read_csv('df_info.csv', index_col=0)
+    if upto < 2:
+        return
+
+    opt = dict(plots=plots, save2d=save2d, telluric=telluric)
+    if start <= 6:
+        _phase2to6(T, df_info, upto, jobs, opt)
+        if upto < 7:
+            return
+        df_info = pd.read_csv('df_info.csv', index_col=0)
+
+
+    # 7. 波長較正 + 大気吸収線による補正（フレームごとに並列）
+    if start <= 7:
+        _phase7(T, df_info, jobs, opt, telluric)
+    if upto < 8:
+        return
+    _phase8to12(T, dir_date, upto, start)
+
+
+def _phase7(T, df_info, jobs, opt, telluric):
+    T.start('Phase7: Making Wavelength calibrated data')
+    df_wave = df_info[df_info['Name_wave'].notnull()]
+    todo = [(r.Name_1dim, r.Name_1dim_comp, r._7, r._6, r.Name_wave, r.Star_name)
+            for r in df_wave.itertuples() if os.path.exists(r.Name_1dim)]
+    coords = {}
+    for star in sorted({t[5] for t in todo}):
+        c = mkspec_v6._star_coord(star)
+        coords[star] = (c.ra.deg, c.dec.deg)
+    with ProcessPoolExecutor(max_workers=jobs, initializer=_init_worker, initargs=({}, opt, coords)) as ex:
+        res7 = list(ex.map(_job_wave, todo))
+    ok = [r for r in res7 if not r.get('failed')]
+    for r in res7:
+        wlog(r['name_wave'], ok=not r.get('failed'))
+    for r in ok:
+        for col, v in zip(['Func_a', 'Func_b', 'Func_c', 'Func_d'], r['func']):
+            df_info.loc[df_info['Name_1dim'] == r['name_1dim'], col] = v
+    df_info.to_csv('df_info.csv')
+    for name, key in [('wavecal_qc.csv', 'qc'), ('barycorr.csv', 'bary')]:   # 夜の全フレーム分を毎回書き直す（流し直しても重複しない）
+        if ok:
+            pd.DataFrame([r[key] for r in ok]).to_csv(name, index=False)
+    mkspec.telluric_finalize(ok, telluric)
+
+
+def _phase8to12(T, dir_date, upto, start):
+    # 8. 標準星で関数作成（v7 と同じ）
+    T.start('Phase8: Making function for flux calibration')
+    from anapy_commands import func_standard_cal
+    if upto < 9:
+        return
+
+    # 9. 強度校正
+    T.start('Phase9: Making flux calibrated data')
+    df_info = pd.read_csv('df_info.csv', index_col=0)
+    df_spec = df_info[df_info['Name_spec'].notnull()]
+    for in_spec, out_spec, exp_time in zip(df_spec['Name_wave'], df_spec['Name_spec'], df_spec['EXP-Time(sec)']):
+        if os.path.exists(in_spec):
+            mkspec.spec(in_spec, out_spec, func_standard_cal.func, exp_time)
+    if upto < 10:
+        return
+
+    # 10. 等価幅測定（v7 と同じ）
+    T.start('Phase10: Measuring line values(EW, Flux, Continuum)')
+    from anapy_commands import anaew_v6 as anaew
+    df_info_g = df_info[df_info['Star_type'] == 'Object'].groupby('Star_name')
+    for d_gp in df_info_g:
+        star_name = d_gp[0]
+        if star_name == 'WR140' or star_name == 'SWIFT J0243.6+6124':
+            print('Skip Star --> ', star_name)
+        else:
+            anaew.ana(star_name, 'ha', str(3), str(20))
+    if upto < 11:
+        return
+
+    # 11, 12. 1日積算平均化（v7 と同じ。研究室のマシンにある mk1day_* を使う）
+    T.start('Phase11: ')
+    import mk1day_wave_fanc as mk1day_wave
+    for d_gp in df_info_g:
+        mk1day_wave.dayswave(dir_date, str(d_gp[0]))
+    T.start('Phase12: ')
+    import mk1day_avespec_v2 as mk1day_avespec
+    for d_gp in df_info_g:
+        mk1day_avespec.daysspec(dir_date, str(d_gp[0]))
+    print('=== 解析完了 {0} ==='.format(dir_date))
+
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser(description='SCAT (Alpy 600) の 1 夜分を一次処理から等価幅測定まで解析する（高速版）')
+    ap.add_argument('dir_date', help='夜のディレクトリ名（例: 20230723）')
+    ap.add_argument('--db', default=None, help='夜のディレクトリが並ぶ親ディレクトリ（省略時は既知のマシンの場所を探す）')
+    ap.add_argument('--telluric', default='night', choices=['night', 'trend', 'frame', 'off'], help='大気吸収線による波長補正（既定 night）')
+    ap.add_argument('--upto', type=int, default=12, help='この Phase まで実行する（既定 12 = 全部）')
+    ap.add_argument('--jobs', type=int, default=None, help='並列に処理するプロセスの数（既定: CPU 数 − 1, 最大 8）')
+    ap.add_argument('--no-plots', dest='plots', action='store_false', help='確認用の図（1 フレーム 9 枚）を作らない')
+    ap.add_argument('--save-2d', action='store_true', help='v7 と同じく trim / dark / flat の 2 次元 CSV も書く')
+    ap.add_argument('--start', type=int, default=1, choices=[1, 6, 7],
+                    help='この Phase から始める（例: 7 = 既にある 1 次元スペクトルから波長較正をやり直す）')
+    a = ap.parse_args()
+    ana(a.dir_date, a.db, a.telluric, a.upto, a.jobs, a.plots, a.save_2d, a.start)
