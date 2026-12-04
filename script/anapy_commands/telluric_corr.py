@@ -18,12 +18,27 @@
           data/telluric_lbl_scat.npz（analysis/telluric/model/make_lbl.py で作成）
 
 補正のしかた（mode）
-  'night' … 夜の全フレームの帯ごとの中央値で直線を引き、全フレームに同じ δ(λ) を当てる（既定）。
+  'night' … 夜の全フレームの帯ごとの中央値で直線を引き、全フレームに同じ δ(λ) を当てる（2026-12-03 までの既定。全波長で直線）。
             フレームごとの δ のばらつきは雑音と同程度（LOGIC.md 10 章）なので、夜で平均した方が精度が良い
             （Hα で 1 枚 ±0.3 Å → 夜 ±0.03〜0.1 Å）。
   'frame' … フレームごとの 3 帯の直線で補正する（夜の中でずれが変わる疑いがあるとき用）。
   'trend' … 帯ごとの δ を夜の中の時刻の 1 次式で当て（外れ値は 4σ で除く）、各フレームの時刻での 3 帯の値から直線を引く。
             夜の中でずれがゆっくり変わる場合用（2023-07-23 では Hα で +0.27 ± 0.06 Å/h の変化が見えた）。
+  'night_split' … 既定（2026-12-05〜）。Hα の精度を最優先にし、青い側の Balmer 線は Hα とは別に補正する。
+            赤い側（≥ 5850 Å）: 'night' と同じ直線 δ₀ + δ₁(λ − Hα)（Hα の補正は 'night' と同じ）。
+            青い側（≤ 5650 Å）: 直線の Hα での値 δ₀ を傾きなしで掛ける。その間はなめらかにつなぐ（delta_split）。
+            理由（analysis/wavecal_blue/, 2026-12-05）:
+              ・星の光球の吸収線（5930–7560 Å）で測った目盛りの傾きは、星ごとに O2 B − O2 A から出る傾きと一致した
+                （例: σ Gem −2.09 / −2.04, VY Ari −2.97 / −2.96 Å/1000 Å。rv_slope.py）。赤い側の傾きは星の光に実在する。
+              ・しかしその傾きは青い側へは続かない。高温の標準星の Balmer 線で、直線をそのまま外挿すると Hβ〜Hδ の速度が Hα と
+                −60〜−320 km/s ずれ、δ₀ を一定で掛けると ±40〜75 km/s（3 夜の平均）でそろった（blue_offset_eval.py）。
+  'night_A' … O2 A 帯の夜の中央値 δ_A だけを、傾きなしで全波長に掛ける: λ_corr = λ_comp − δ_A（2026-12-04 に試した版）。
+            星ごとの夜の値で、帯ごとの測定と記録は 'night' と同じく 3 帯とも行う。
+            2026-12-04 の判断（2026-12-05 に光球の吸収線の傾きと B−A の傾きが一致したので撤回。Hα では 'night' の方が正しい）:
+            O2 B と O2 A の δ の差は、同じ星では数時間一定だが星ごと・夜ごとに
+            −1.3〜+3.8 Å 違い、comp の解の誤差（O2 B 帯で 0.5 Å 以下）・星の K I 線（0.1 Å）・星の吸収線（注入試験で 0.15 Å 以下）・
+            高度や星像の幅では説明できなかった。2 帯から傾きを決めると星ごとに数 Å/1000 Å の見かけの傾きを拾い、Hβ より青い側へ
+            外挿すると数 Å の誤差になる。O2 A は帯が最も深く、近くの comp の解の残差も 0.1 Å 以下なので、O2 A だけを使う。
   'off'   … 補正しない（comp だけ）。測定と記録は行う。
 
 誤差の分け方（telluric_night.csv）
@@ -187,7 +202,7 @@ def measure_frame(sol, sr_source):
 
 def night_solution(frames):
     """夜の全フレームの測定（measure_frame の行の DataFrame）から、夜で共通の δ(λ) と誤差を求める。"""
-    lams, ds, es, ns = [], [], [], []
+    lams, ds, es, ns, bs = [], [], [], [], []
     for b in BANDS:
         col = f'{b}_delta_A'
         if col not in frames:
@@ -202,8 +217,10 @@ def night_solution(frames):
             e = float(np.sqrt(np.nanmean(frames.loc[good, f'{b}_delta_err_A'] ** 2)) / np.sqrt(len(d)))
         else:
             e = 1.2533 * mad / np.sqrt(len(d))
-        lams.append(LAM_C[b]); ds.append(med); es.append(e); ns.append(len(d))
-    out = dict(n_frames=len(frames), **{f'{b}_median_A': v for b, v in zip([b for b in BANDS if f'{b}_delta_A' in frames], ds)})
+        lams.append(LAM_C[b]); ds.append(med); es.append(e); ns.append(len(d)); bs.append(b)
+    out = dict(n_frames=len(frames))
+    for b, d, e in zip(bs, ds, es):
+        out[f'{b}_median_A'] = d; out[f'{b}_median_err_A'] = e
     if len(lams) < 2:
         out.update(delta0_A=np.nan, delta1_A_per_1000A=np.nan, err_night_stat_A=np.nan, err_extrap_sys_A=np.nan)
         return out
@@ -255,6 +272,22 @@ def trend_solution(frames, clip=4.0):
         rows.append(dict(delta0_A=d0, delta1_A_per_1000A=d1 * 1000, err_stat_A=np.sqrt(cv[0, 0]) if np.isfinite(cv[0, 0]) else np.nan))
     out = pd.DataFrame(rows, index=frames.index)
     return out, info
+
+
+JOIN_A = (5650.0, 5850.0)   # 青い側の補正 → 赤い側の直線へ移る範囲 [Å]（wavecal_atlas.JOIN_A と同じ）
+
+
+def delta_split(lam_obs, d0, d1_per_A, d_blue):
+    """'night_split' の δ(λ): 赤い側（≥ 5850 Å）は直線 δ₀ + δ₁(λ − Hα)、青い側（≤ 5650 Å）は一定値 d_blue、その間はなめらかにつなぐ。"""
+    lam_obs = np.asarray(lam_obs, float)
+    red = d0 + d1_per_A * (lam_obs - HA)
+    u = np.clip((lam_obs - JOIN_A[0]) / (JOIN_A[1] - JOIN_A[0]), 0.0, 1.0); w = u * u * (3 - 2 * u)
+    return (1 - w) * d_blue + w * red
+
+
+def apply_split(lam_obs, d0, d1_per_A, d_blue):
+    """λ_corr = λ − δ_split(λ)。5850 Å より赤い側は apply と同じ（Hα の補正は 'night' と同じ）。"""
+    return np.asarray(lam_obs, float) - delta_split(lam_obs, d0, d1_per_A, d_blue)
 
 
 def apply(lam_obs, d0, d1_per_A):

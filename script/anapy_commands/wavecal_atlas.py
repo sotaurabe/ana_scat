@@ -464,3 +464,66 @@ def synth_comp(sol, pix, lam2pix, extra_blur_pix=0.0, cont=None):
             pc = float(lam2pix(wv))
             y += a * ww * profile(pix, pc, W, sL2, sR2, f, sw2) / peak_of(W, sL, sR, f, sw) * area0 / area1
     return y
+
+
+# ---------------------------------------------------------------- 青い側（Hβ・Hγ・Hδ）の波長解（2026-12-05）
+# 赤い側の解（LMIN〜LMAX = 5750〜7800 Å）は 5750 Å より青い側では外挿で、Hδ で −54 Å、Hβ で −16 Å ずれていた
+# （analysis/wavecal_blue/, 標準星の Balmer 線で確認）。comp の青い側の弱い Ar I / Ar II / Ne I 線で、3800〜6000 Å を別に当て、
+# 5650〜5850 Å でなめらかにつなぐ。5850 Å より赤い側は赤い側の解そのもの（Hα の波長は 1 Å も変わらない）。
+BLUE_LINELIST = os.path.join(HERE, 'data', 'nist_ArI_ArII_NeI_HgI_3600_5800.csv')   # NIST ASD（Kramida et al. 2023）, 2026-12-03 取得
+BLUE_LMIN, BLUE_LMAX = 3800.0, 6000.0      # 青い解を当てる範囲 [Å]
+BLUE_DEG = 5                               # 青い解の X(λ) の次数（3〜5 で Balmer の位置の差 < 0.5 Å。5 で線の残差が最小）
+JOIN_A = (5650.0, 5850.0)                  # 青い解 → 赤い解へ移る範囲 [Å]
+NE_MIN_BLUE, AR2_MIN_BLUE = 500, 300       # 青い側で使う Ne I / Ar II の NIST 強度の下限（Ar I は強度の書いてあるもの全部）
+# 初期解 = 赤い解 + b t + c t² + d t³（t = (λ − 5750 Å)/1000 Å, λ < 5750 Å のみ）。
+# 2023-10-28 と 2023-12-22 の comp で Ar I の並びとの相関が最大になる (b, c, d) を探した値の平均（analysis/wavecal_blue/identify.py）。
+# この固定値から当てても、夜ごとに探した初期値と同じ解に収束した（Balmer の位置の差 < 0.01 pix, blue_init_test.py）。
+BLUE_INIT = (-31.0, -28.5, -16.0)
+
+
+def load_blue_lines():
+    """青い側の解に使う線: 3760〜5600 Å の Ar I（強度あり）, Ne I（≥ NE_MIN_BLUE）, Ar II（≥ AR2_MIN_BLUE）と、5600 Å より赤い側の今の線。"""
+    b = pd.read_csv(BLUE_LINELIST)
+    b['wl'] = b['obs_wl_air_A'].fillna(b['ritz_wl_air_A'])
+    b['nist_int'] = pd.to_numeric(b['rel_int'], errors='coerce')
+    b['elem'] = b['element'].str.split().str[0]
+    keep = (((b['element'] == 'Ar I') & b['nist_int'].notna()) | ((b['element'] == 'Ne I') & (b['nist_int'] >= NE_MIN_BLUE)) |
+            ((b['element'] == 'Ar II') & (b['nist_int'] >= AR2_MIN_BLUE)))
+    b = b[keep & (b['wl'] > BLUE_LMIN - 40) & (b['wl'] < 5600)][['elem', 'wl', 'nist_int']]
+    r = load_lines(5600, BLUE_LMAX + 40)
+    return pd.concat([b, r]).sort_values('wl').reset_index(drop=True)
+
+
+_BLUE_LINES = None
+
+
+def fit_comp_joined(sr, red=None, deg=BLUE_DEG):
+    """赤い解（fit_comp の既定）と青い解をつないだ波長解。
+    red: 同じ comp の fit_comp の結果（無ければ当てる）。
+    戻り値 dict: pix2lam（つないだ解）, red, blue（青い解。失敗したら None）, blue_ok, blue_qc。
+    青い解が失敗したときは赤い解だけを返す（blue_ok=False）。5850 Å より赤い側はどちらでも赤い解と同じ。"""
+    global _BLUE_LINES
+    if red is None:
+        red = fit_comp(sr)
+    if _BLUE_LINES is None:
+        _BLUE_LINES = load_blue_lines()
+    b, c, d = BLUE_INIT
+
+    def f0(p):
+        w = red['pix2lam'](p); t = (w - LMIN) / 1000.0
+        return w + np.where(w < LMIN, b * t + c * t ** 2 + d * t ** 3, 0.0)
+    try:
+        blue = fit_comp(sr, deg=deg, lmin=BLUE_LMIN, lmax=BLUE_LMAX, lines=_BLUE_LINES, init=f0)
+        ok = bool(blue['qc'].get('success', True)) and blue['qc']['rel_resid'] < 0.05
+    except Exception:
+        blue, ok = None, False
+    j0, j1 = JOIN_A
+
+    def pix2lam(p):
+        lr = red['pix2lam'](p)
+        if not ok:
+            return lr
+        lb = blue['pix2lam'](p)
+        u = np.clip((lr - j0) / (j1 - j0), 0.0, 1.0); w = u * u * (3 - 2 * u)
+        return (1 - w) * lb + w * lr
+    return dict(pix2lam=pix2lam, red=red, blue=blue, blue_ok=ok, blue_qc=(blue['qc'] if blue is not None else None))

@@ -473,13 +473,13 @@ def wave(name_1dim, name_1dim_comp, date_time, name_wave, Star_name, telluric='o
 	# comp と星の光で波長の目盛りがずれる（夜ごとに Hα で 1〜2.4 Å）のを、星の光の中の大気吸収線で測って直す。
 	# 補正は観測者の系の波長に掛け、そのあと太陽系重心補正を掛ける。
 	row = dict(Name_wave=name_wave, Name_1dim=name_1dim, Star_name=Star_name, t_mid_utc=t_mid.isot, v_corr_kms=v_corr)
-	if telluric in ('night', 'frame', 'trend'):
+	if telluric in ('night', 'night_split', 'night_A', 'frame', 'trend'):
 		try:
 			row.update(telluric_corr.measure_frame(sol, sr_source))
 		except Exception as e:
 			print('  [telluric] measure failed: ' + str(e))
 	res = dict(name_wave=name_wave, lam_obs=src_x_ang, counts=sr_source.values, v_corr=v_corr, row=row)
-	if telluric in ('night', 'trend'):
+	if telluric in ('night', 'night_split', 'night_A', 'trend'):
 		return res                                            # 夜の全フレームを測ってから telluric_finalize() で書く
 	lam = src_x_ang
 	if telluric == 'frame' and row.get('n_band', 0) >= 2 and np.isfinite(row.get('delta_ha_frame_A', np.nan)):
@@ -504,6 +504,8 @@ def _write_wave(name_wave, lam_obs, counts, v_corr):
 def telluric_finalize(results, telluric='night'):
 	"""Phase 7 の全フレームの wave() の戻り値から、大気吸収線の記録を書き、'night' なら補正してスペクトルを書く。
 	夜で共通の補正は天体ごとに求める（天体によって望遠鏡の向き・スリット上の位置が違うため）。
+	'night_split'（既定）は赤い側に 'night' と同じ直線、青い側（≤ 5650 Å）に直線の Hα での値を一定で掛ける。
+	'night_A' は O2 A の夜の中央値だけを傾きなしで掛ける。
 	  telluric_frames.csv … フレームごとの帯の δ と、実際に掛けた補正
 	  telluric_night.csv  … 天体ごとの夜の δ(λ) = δ₀ + δ₁(λ − Hα) と誤差（夜で共通 / フレームごと）"""
 	if not results:
@@ -511,7 +513,7 @@ def telluric_finalize(results, telluric='night'):
 	frames = pd.DataFrame([r['row'] for r in results])
 	nights = []
 	trend = None
-	if telluric in ('night', 'frame', 'trend') and 'delta_ha_frame_A' in frames:
+	if telluric in ('night', 'night_split', 'night_A', 'frame', 'trend') and 'delta_ha_frame_A' in frames:
 		trend = pd.DataFrame(index=frames.index, columns=['delta0_A', 'delta1_A_per_1000A', 'err_stat_A'], dtype=float)
 		for star, g in frames.groupby('Star_name'):
 			ns = telluric_corr.night_solution(g)
@@ -524,20 +526,34 @@ def telluric_finalize(results, telluric='night'):
 	nights = pd.DataFrame(nights)
 	if trend is not None:
 		frames['delta_ha_trend_A'] = trend['delta0_A']; frames['slope_trend_A_per_1000A'] = trend['delta1_A_per_1000A']
-	if telluric in ('night', 'trend'):
+	if telluric in ('night', 'night_split', 'night_A', 'trend'):
 		sol_by_star = {r['Star_name']: r for r in nights.to_dict('records')} if len(nights) else {}
 		for r, (i, fr) in zip(results, frames.iterrows()):
 			ns = sol_by_star.get(fr['Star_name'])
 			lam = r['lam_obs']
-			if telluric == 'trend' and trend is not None and np.isfinite(trend.loc[i, 'delta0_A']):
+			if telluric == 'night_split':
+				# 赤い側は 'night' と同じ直線、青い側は直線の Hα での値 δ₀ を一定で（telluric_corr.py の 'night_split' の説明を参照）
+				if ns is not None and np.isfinite(ns['delta0_A']):
+					d0, d1, how = ns['delta0_A'], ns['delta1_A_per_1000A'], 'night_split'
+				else:
+					d0, d1, how = 0.0, 0.0, 'none'
+			elif telluric == 'night_A':
+				# O2 A の夜の中央値だけを傾きなしで掛ける（telluric_corr.py の 'night_A' の説明を参照）
+				dA = ns.get('O2_A_median_A', np.nan) if ns is not None else np.nan
+				d0, d1, how = (dA, 0.0, 'night_A') if np.isfinite(dA) else (0.0, 0.0, 'none')
+			elif telluric == 'trend' and trend is not None and np.isfinite(trend.loc[i, 'delta0_A']):
 				d0, d1, how = trend.loc[i, 'delta0_A'], trend.loc[i, 'delta1_A_per_1000A'], 'trend'
 			elif ns is not None and np.isfinite(ns['delta0_A']):
 				d0, d1, how = ns['delta0_A'], ns['delta1_A_per_1000A'], 'night'
 			else:
 				d0, d1, how = 0.0, 0.0, 'none'
-			if how != 'none':
+			d_blue = d0
+			if how == 'night_split':
+				lam = telluric_corr.apply_split(lam, d0, d1 / 1000.0, d_blue)
+			elif how != 'none':
 				lam = telluric_corr.apply(lam, d0, d1 / 1000.0)
-			frames.loc[i, ['applied', 'delta_ha_applied_A', 'slope_applied_A_per_1000A']] = [how, d0, d1]
+				d_blue = np.nan                               # 青い側も直線（'night' / 'trend'）か一定（'night_A'）
+			frames.loc[i, ['applied', 'delta_ha_applied_A', 'slope_applied_A_per_1000A', 'delta_blue_applied_A']] = [how, d0, d1, d_blue]
 			_write_wave(r['name_wave'], lam, r['counts'], r['v_corr'])
 	else:
 		for k in ['applied', 'delta_ha_applied_A', 'slope_applied_A_per_1000A']:
@@ -548,6 +564,15 @@ def telluric_finalize(results, telluric='night'):
 		for ns in nights.to_dict('records'):
 			print('  [telluric] %s: δ(Hα) = %+.2f ± %.2f (stat) ± %.2f (extrap) Å, slope %+.2f Å/1000Å, N=%d' % (
 				ns['Star_name'], ns['delta0_A'], ns['err_night_stat_A'], ns['err_extrap_sys_A'], ns['delta1_A_per_1000A'], ns['n_frames']))
+			if telluric == 'night_split':
+				# 赤い側は 'night' と同じ直線、青い側は直線の Hα での値 δ₀ を一定で（telluric_corr.py の 'night_split' の説明を参照）
+				if ns is not None and np.isfinite(ns['delta0_A']):
+					d0, d1, how = ns['delta0_A'], ns['delta1_A_per_1000A'], 'night_split'
+				else:
+					d0, d1, how = 0.0, 0.0, 'none'
+			elif telluric == 'night_A':
+				print('  [telluric] %s: 掛けた補正 = O2 A の δ %+.2f ± %.2f Å（傾きなし）' % (
+					ns['Star_name'], ns.get('O2_A_median_A', np.nan), ns.get('O2_A_median_err_A', np.nan)))
 
 
 
