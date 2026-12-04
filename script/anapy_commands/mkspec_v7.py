@@ -255,7 +255,7 @@ def onedim(arr, rows, cols, comp, name_1dim, name_1dim_comp, plots=True):
 
 
 # ---------------------------------------------------------------- 波長較正（Phase 7）
-def wave(name_1dim, name_1dim_comp, date_time, exp_time, name_wave, Star_name, telluric='night', prev=None, plots=True):
+def wave(name_1dim, name_1dim_comp, date_time, exp_time, name_wave, Star_name, telluric='night_split', prev=None, plots=True):
 	"""v6 の wave と同じ計算。df_info.csv は読み書きせず、記録する値を返す。
 	戻り値: (res, sol)。res は telluric_finalize に渡す dict（func: 波長解の 3 次近似、qc: 品質確認の行、bary: 太陽系重心補正の行）。"""
 	sr_mean = pd.read_csv(name_1dim_comp, index_col=0, dtype={0: int}).iloc[:, 0]
@@ -270,19 +270,24 @@ def wave(name_1dim, name_1dim_comp, date_time, exp_time, name_wave, Star_name, t
 	pp = sr_mean.index.values.astype(float)
 	func = np.polyfit(pp, sol['pix2lam'](pp), 3)
 	sr_source = pd.read_csv(name_1dim, index_col=0, dtype={0: int}).iloc[:, 0]
-	lam_obs = sol['pix2lam'](sr_source.index.values.astype(float))
+	# (2026-12-05) 青い側（Hβ・Hγ・Hδ）は comp の青い線で別に当てた解を使う。5850 Å より赤い側（Hα）は sol と同じ。
+	joined = wavecal_atlas.fit_comp_joined(sr_mean, red=sol)
+	qc_row.update(blue_ok=joined['blue_ok'], blue_rel_resid=(joined['blue_qc']['rel_resid'] if joined['blue_qc'] else np.nan))
+	if not joined['blue_ok']:
+		print('  [wavecal QC] ' + name_1dim_comp + ': 青い側の解が失敗（青い側は赤い解の外挿のまま）')
+	lam_obs = joined['pix2lam'](sr_source.index.values.astype(float))
 	t_mid = Time(str(date_time).replace('/', '-'), scale='utc') + float(exp_time) / 2.0 * u.s
 	v_corr = _barycentric_vcorr(Star_name, t_mid)
 	bary = dict(Name_1dim=name_1dim, Star_name=Star_name, t_mid_utc=t_mid.isot, jd_mid=t_mid.jd, v_corr_kms=v_corr, dlam_ha_A=6562.8 * v_corr / _C_KMS)
 	row = dict(Name_wave=name_wave, Name_1dim=name_1dim, Star_name=Star_name, t_mid_utc=t_mid.isot, v_corr_kms=v_corr)
-	if telluric in ('night', 'frame', 'trend'):
+	if telluric in ('night', 'night_split', 'night_A', 'frame', 'trend'):
 		try:
 			row.update(telluric_corr.measure_frame(sol, sr_source))
 		except Exception as e:
 			print('  [telluric] measure failed: ' + str(e))
 	res = dict(name_wave=name_wave, name_1dim=name_1dim, lam_obs=lam_obs, counts=sr_source.values, v_corr=v_corr, row=row,
 	           func=func, qc=qc_row, bary=bary)
-	if telluric in ('night', 'trend'):
+	if telluric in ('night', 'night_split', 'night_A', 'trend'):
 		return res, sol
 	lam = lam_obs
 	if telluric == 'frame' and row.get('n_band', 0) >= 2 and np.isfinite(row.get('delta_ha_frame_A', np.nan)):

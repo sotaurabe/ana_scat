@@ -4,6 +4,7 @@
 
 入力:
   time_v7_v8_20220903.csv            改善前後のフェーズ別時間（2022-09-03, 98 fits, 21 スペクトル）
+  time_v5_20220903.csv               元の版 v5.0 のフェーズ別時間（bench_v5.py で測定）
   <logdir>/scale_<jobs>[--no-plots].log   anascat_v8.py の並列数ごとのログ（--upto 10）
   realtime_latency.csv               realtime_latency.py の出力
   disk_20220903.csv                  中間ファイルの容量（du で測った値、下の DISK）
@@ -36,28 +37,42 @@ PH_LABEL = {'Phase2-5': '較正画像の作成\n(Phase 2–5)', 'Phase6': '1 次
             'Phase10': '等価幅の測定\n(Phase 10)'}
 PH_COLOR = {'Phase2-5': '#9ecae1', 'Phase6': '#4292c6', 'Phase7': '#d62728',
             'Phase9': '#bdbdbd', 'Phase10': '#636363'}
+def phase_table(t):
+    rows = []
+    for v, g in t.groupby('version', sort=False):
+        s = dict(zip(g.phase, g.sec))
+        p25 = s.get('Phase2-5', sum(s.get('Phase%d' % i, 0) for i in (2, 3, 4, 5)))
+        rows.append(dict(version=v, **{'Phase2-5': p25, 'Phase6': s['Phase6'], 'Phase7': s['Phase7'],
+                                       'Phase9': s.get('Phase8', 0) + s.get('Phase9', 0),
+                                       'Phase10': s['Phase10'], 'total_real': s['total(real)']}))
+    return pd.DataFrame(rows)
+
+
+def phase_bars(ph, labels, name, figsize=(8.2, 3.6)):
+    fig, ax = plt.subplots(figsize=figsize)
+    for i, r in ph.iterrows():
+        left = 0
+        for k in PH_LABEL:
+            ax.barh(i, r[k], left=left, color=PH_COLOR[k], edgecolor='white', label=PH_LABEL[k] if i == 0 else None)
+            left += r[k]
+        ax.text(r.total_real + 2, i, '{:.0f} s'.format(r.total_real), va='center')
+    ax.set_yticks(range(len(ph))); ax.set_yticklabels(labels); ax.invert_yaxis()
+    ax.set_xlabel('1 夜の処理時間 [s]（2022-09-03, fits 98 枚・スペクトル 21 本）')
+    ax.set_xlim(0, ph.total_real.max() * 1.15)
+    ax.legend(bbox_to_anchor=(1.01, 1), loc='upper left', frameon=False, fontsize=9.5)
+    save(fig, name, ph)
+
+
 t = pd.read_csv(os.path.join(HERE, 'time_v7_v8_20220903.csv'))
-rows = []
-for v, g in t.groupby('version', sort=False):
-    s = dict(zip(g.phase, g.sec))
-    p25 = s.get('Phase2-5', sum(s.get('Phase%d' % i, 0) for i in (2, 3, 4, 5)))
-    rows.append(dict(version=v, **{'Phase2-5': p25, 'Phase6': s['Phase6'], 'Phase7': s['Phase7'],
-                                   'Phase9': s.get('Phase8', 0) + s.get('Phase9', 0),
-                                   'Phase10': s['Phase10'], 'total_real': s['total(real)']}))
-ph = pd.DataFrame(rows)
-labels = ['改善前\n(v7)', '不具合修正のみ\n(v7)', '改善後\n(v8, 8 並列)']
-fig, ax = plt.subplots(figsize=(8.2, 3.6))
-for i, r in ph.iterrows():
-    left = 0
-    for k in PH_LABEL:
-        ax.barh(i, r[k], left=left, color=PH_COLOR[k], edgecolor='white', label=PH_LABEL[k] if i == 0 else None)
-        left += r[k]
-    ax.text(r.total_real + 2, i, '{:.0f} s'.format(r.total_real), va='center')
-ax.set_yticks(range(len(ph))); ax.set_yticklabels(labels); ax.invert_yaxis()
-ax.set_xlabel('1 夜の処理時間 [s]（2022-09-03, fits 98 枚・スペクトル 21 本）')
-ax.set_xlim(0, ph.total_real.max() * 1.15)
-ax.legend(bbox_to_anchor=(1.01, 1), loc='upper left', frameon=False, fontsize=9.5)
-save(fig, 'fig_speed_phase_bars', ph)
+ph = phase_table(t)
+phase_bars(ph, ['改善前\n(v7)', '不具合修正のみ\n(v7)', '改善後\n(v8, 8 並列)'], 'fig_speed_phase_bars')
+
+# ---------- (1b) 元の版 v5.0 を加えたもの（bench_v5.py で測った time_v5_20220903.csv）----------
+t5 = pd.read_csv(os.path.join(HERE, 'time_v5_20220903.csv'))
+t5 = t5[t5.phase.str.startswith('Phase') | (t5.phase == 'total(real)')]
+ph5 = phase_table(pd.concat([t5, t], ignore_index=True))
+phase_bars(ph5, ['元の版\n(v5.0)', '新しい波長較正\n(v7, 改善前)', '不具合修正のみ\n(v7)', '改善後\n(v8, 8 並列)'],
+           'fig_speed_phase_bars_with_v5', figsize=(8.2, 4.4))
 
 # ---------- (2) 並列数と処理時間 ----------
 def parse_log(path):

@@ -8,7 +8,7 @@
 #           ・確認用の図は --no-plots で省略できる
 #           ・各 Phase の所要時間を夜のディレクトリの anascat_time.csv に記録する
 #
-# ex) python anascat_v8.py 20230723 [--db /data/data/scat_alpy] [--telluric night] [--jobs 8] [--no-plots] [--save-2d]
+# ex) python anascat_v8.py 20230723 [--db /data/data/scat_alpy] [--telluric night_split] [--jobs 8] [--no-plots] [--save-2d]
 import sys
 import os
 import time
@@ -101,7 +101,7 @@ def _job_wave(job):
 
 
 # ---------------------------------------------------------------- 本体
-def ana(dir_date, dir_DB=None, telluric='night', upto=12, jobs=None, plots=True, save2d=False, start=1):
+def ana(dir_date, dir_DB=None, telluric='night_split', upto=12, jobs=None, plots=True, save2d=False, start=1):
     jobs = jobs or max(1, min(8, (os.cpu_count() or 2) - 1))
     if dir_DB is None:
         for d in ['/Users/pro-tsuboi2/Desktop/Share/SCAT_QL', '/data/data/scat_alpy',
@@ -253,7 +253,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description='SCAT (Alpy 600) の 1 夜分を一次処理から等価幅測定まで解析する（高速版）')
     ap.add_argument('dir_date', help='夜のディレクトリ名（例: 20230723）')
     ap.add_argument('--db', default=None, help='夜のディレクトリが並ぶ親ディレクトリ（省略時は既知のマシンの場所を探す）')
-    ap.add_argument('--telluric', default='night', choices=['night', 'trend', 'frame', 'off'], help='大気吸収線による波長補正（既定 night）')
+    ap.add_argument('--telluric', default='night_split', choices=['night_split', 'night', 'night_A', 'trend', 'frame', 'off'], help='大気吸収線による波長補正（既定 night_split: 赤い側は 3 帯の直線、青い側は直線の Hα での値を一定で）')
     ap.add_argument('--upto', type=int, default=12, help='この Phase まで実行する（既定 12 = 全部）')
     ap.add_argument('--jobs', type=int, default=None, help='並列に処理するプロセスの数（既定: CPU 数 − 1, 最大 8）')
     ap.add_argument('--no-plots', dest='plots', action='store_false', help='確認用の図（1 フレーム 9 枚）を作らない')

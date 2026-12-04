@@ -1,0 +1,15 @@
+version,phase,sec
+v5.0（元の版）,Phase1,0.04
+v5.0（元の版）,Phase2,10.67
+v5.0（元の版）,Phase3,4.85
+v5.0（元の版）,Phase4,3.93
+v5.0（元の版）,Phase5,13.1
+v5.0（元の版）,Phase6,21.39
+v5.0（元の版）,Phase7,1.9
+v5.0（元の版）,Phase8,0.17
+v5.0（元の版）,Phase9,3.39
+v5.0（元の版）,Phase10,7.13
+v5.0（元の版）,total(real),66.56
+v5.0（元の版）,failed_onedim,0.0
+v5.0（元の版）,failed_wave,2.0
+v5.0（元の版）,substituted_wave,3.0

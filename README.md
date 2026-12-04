@@ -55,6 +55,16 @@ comp は夜の始めにまとめて撮るので、天体を撮るときには**�
 
 δ₀ は Hα（6562.8 Å）でのずれ、δ₁ はずれの波長に対する傾きです。検証の詳細は [`analysis/telluric/LOGIC.md`](analysis/telluric/LOGIC.md) にあります。
 
+**2026-12-05 から、既定の補正は `--telluric night_split`（Hα の精度を最優先）。**
+- 赤い側（5850 Å より赤、Hα を含む）: 図 6 の直線 δ₀ + δ₁(λ − 6562.8 Å) をそのまま掛ける（`night` と同じ。Hα の補正は変わらない）。
+  星の光球の吸収線（5930–7560 Å）で測った目盛りの傾きが、星ごとに O₂ B − O₂ A から出る傾きと一致したので、赤い側の傾きは星の光に実在する。
+- 青い側（5650 Å より青、Hβ・Hγ・Hδ）: 直線の Hα での値 δ₀ を傾きなしで掛ける（5650–5850 Å でなめらかにつなぐ）。
+  赤い側の傾きは青い側へは続かず、直線を外挿すると高温の標準星の Hβ〜Hδ の速度が Hα と 60〜470 km/s ずれた。δ₀ を一定で掛けると ±80 km/s 程度でそろう。
+- 青い側の波長解も、comp の青い側の弱い Ar I / Ar II / Ne I 線で別に当てた解に替えた（`wavecal_atlas.fit_comp_joined`）。
+  赤い側の解だけを外挿していたときは、Hδ で −54 Å、Hβ で −16 Å ずれていた。5850 Å より赤い側の波長は変わらない。
+- 検証の記録は [`analysis/wavecal_blue/`](analysis/wavecal_blue/)（`rv_slope.py`, `blue_offset_eval.py`, `make_figs8.py` など）。
+  `night`（全波長で直線）と `night_A`（O₂ A だけ・傾きなし。2026-12-04 に試して Hα では不適と分かった）も選べる。
+
 ### ③ 処理速度
 
 <img src="docs/figs/fig_speed_phase_bars.png" width="760">
@@ -115,7 +125,7 @@ python anascat_v8.py 20220903 --db /path/to/DB --telluric trend
 | `--db` | 夜のディレクトリが並ぶ親ディレクトリ | 既知の観測マシンの場所を探す |
 | `--jobs N` | 並列に処理するプロセスの数 | CPU 数 − 1（最大 8） |
 | `--no-plots` | 確認用の図を作らない | 作る |
-| `--telluric` | 大気吸収線による波長補正。`night`: 天体ごとに夜の平均で 1 本の直線 / `trend`: 時刻の 1 次式 / `frame`: フレームごと / `off`: 補正しない（測定だけ） | `night` |
+| `--telluric` | 大気吸収線による波長補正。`night_split`: 赤い側は 3 帯を通る直線、青い側（Hβ〜Hδ）は直線の Hα での値を一定で / `night`: 天体ごとに夜の平均で 3 帯を通る 1 本の直線を全波長に / `night_A`: O₂ A の夜の中央値だけを傾きなしで / `trend`: 時刻の 1 次式 / `frame`: フレームごと / `off`: 補正しない（測定だけ） | `night_split` |
 | `--upto N` | Phase N まで実行 | 12（全部） |
 | `--start 1\|6\|7` | 途中の Phase から実行 | 1 |
 | `--save-2d` | v7 と同じく 2 次元 CSV も書く（確認用） | 書かない |
@@ -134,7 +144,7 @@ python anascat_v8.py 20220903 --db /path/to/DB --telluric trend
 | `wavecal_qc.csv` | フレームごとの comp の当てはめの品質（残差・Hα でのずれ） |
 | `barycorr.csv` | フレームごとの太陽系重心補正の速度 |
 | `telluric_frames.csv` | フレームごとの大気吸収帯ごとのずれ δ と、実際に掛けた補正 |
-| `telluric_night.csv` | 天体ごとの δ₀, δ₁ と誤差（夜で共通 / フレームごと） |
+| `telluric_night.csv` | 天体ごとの帯ごとの δ の中央値と誤差（`O2_A_median_A` が `night_A` で掛ける量）。`telluric_frames.csv` の `delta_blue_applied_A` は青い側に掛けた一定値、δ₀, δ₁ と誤差（夜で共通 / フレームごと） |
 | `anascat_time.csv` | Phase ごとの処理時間 |
 
 ## 処理の中身（Phase ごと）
