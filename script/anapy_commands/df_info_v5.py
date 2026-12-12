@@ -224,6 +224,65 @@ def make(obs_dir):
 	    	ary_sname.append("HD 251108")
 	    elif "bhvir" in i:
 	    	ary_sname.append("BH Vir")
+	    #追加_S.Urabe@20261212（df_info_v5_1 の yzcmi と、移管の調査で表に無かった名前。名前は Sesame で引けることを確かめた）
+	    #  既にある天体の綴りの違い
+	    elif "yzcmi" in i:
+	    	ary_sname.append("YZ CMi")
+	    elif "al3gol" in i or "al2gol" in i:
+	    	ary_sname.append("Algol")
+	    elif "bhcvn" in i:                          # sbhcvn も含む
+	    	ary_sname.append("BH CVn")
+	    elif "sig2gem" in i or "siggem" in i or "sigma2gem" in i:
+	    	ary_sname.append("sig Gem")
+	    elif "hr41099" in i:
+	    	ary_sname.append("HR1099")
+	    elif "v0773tau" in i:
+	    	ary_sname.append("V773 Tau")
+	    elif "v0835her" in i or "v2835her" in i:
+	    	ary_sname.append("V835 Her")
+	    elif "iiprg" in i:
+	    	ary_sname.append("II Peg")
+	    elif "imprg" in i:
+	    	ary_sname.append("IM Peg")
+	    elif "uxsri" in i:
+	    	ary_sname.append("UX Ari")
+	    elif "alrac" in i:
+	    	ary_sname.append("AR Lac")
+	    elif "brtalib" in i:
+	    	ary_sname.append("Beta Lib")
+	    elif "bu2cet" in i:
+	    	ary_sname.append("BU Cet")
+	    #  表に無かった天体
+	    elif "gamcas" in i:                         # gamcas2 も含む
+	    	ary_sname.append("gam Cas")
+	    elif "iottri" in i:
+	    	ary_sname.append("iot Tri")
+	    elif "v0837tau" in i or "v837tau" in i:
+	    	ary_sname.append("V837 Tau")
+	    elif "evlac" in i:
+	    	ary_sname.append("EV Lac")
+	    elif "aflep" in i:
+	    	ary_sname.append("AF Lep")
+	    elif "dhleo" in i:
+	    	ary_sname.append("DH Leo")
+	    elif "11lmi" in i:
+	    	ary_sname.append("11 LMi")
+	    elif "eieri" in i:
+	    	ary_sname.append("EI Eri")
+	    elif "eperi" in i:
+	    	ary_sname.append("EP Eri")
+	    elif "etahya" in i or "7hya" in i:          # 7 Hya = eta Hya
+	    	ary_sname.append("eta Hya")
+	    elif "42peg" in i:
+	    	ary_sname.append("42 Peg")
+	    elif "bcpsc" in i:
+	    	ary_sname.append("BC Psc")
+	    elif "eopsc" in i:
+	    	ary_sname.append("EO Psc")
+	    elif "21crt" in i:
+	    	ary_sname.append("21 Crt")
+	    elif "betelgeuse" in i:
+	    	ary_sname.append("Betelgeuse")
 	    else:
 	        ary_sname.append(np.nan)
 	#目的星と判断されているが目的星ではないデータを区別する
