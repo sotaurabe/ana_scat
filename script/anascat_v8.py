@@ -22,6 +22,11 @@ import time
 # 子プロセスは起動時にこの環境変数を受け継いでから numpy を読み込む。
 _THREAD_VARS = ['OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'NUMEXPR_NUM_THREADS']
 from concurrent.futures import ProcessPoolExecutor
+import multiprocessing
+# (2026/12/12) 子プロセスは必ず新しく起動する（spawn）。Linux の既定の fork では、親で読み込んだ numpy の行列計算のスレッド（コア数ぶん）を
+# 子がそのまま引き継ぎ、上の「1 スレッドにする」設定が効かない。maxi-tsuboi（12 コア）で 11 並列にしたら約 130 本のスレッドが
+# 取り合って Phase 7 がほとんど進まなかった。Mac の既定は spawn なので、Mac での結果は変わらない。
+_MP = multiprocessing.get_context('spawn')
 
 import numpy as np
 import pandas as pd
@@ -155,7 +160,7 @@ def ana(dir_date, dir_DB=None, telluric='night_split', upto=12, jobs=None, plots
 def _single_thread_children(jobs):
     if jobs > 1:
         for v in _THREAD_VARS:
-            os.environ.setdefault(v, '1')
+            os.environ[v] = '1'   # 外で別の値が設定されていても 1 にする
 
 
 def _phase2to6(T, df_info, upto, jobs, opt):
@@ -171,7 +176,7 @@ def _phase2to6(T, df_info, upto, jobs, opt):
     for r in df_1dim.itertuples():
         is_median = isinstance(r.Status, float) and np.isnan(r.Status)   # 標準星の中央値の行（Status が空）
         work.append((r.Name_flat, None if is_median else r.First_name, r._6, r.Name_trim, r.Name_dark, r.Name_1dim, r.Name_1dim_comp))
-    with ProcessPoolExecutor(max_workers=jobs, initializer=_init_worker, initargs=(cal, opt, {})) as ex:
+    with ProcessPoolExecutor(max_workers=jobs, mp_context=_MP, initializer=_init_worker, initargs=(cal, opt, {})) as ex:
         res6 = list(ex.map(_job_onedim, work))
     for name_flat, name_1dim, r in res6:
         df_info.loc[df_info['Name_flat'] == name_flat, 'redchi2_1dim'] = r['redchi2_1dim']
@@ -215,7 +220,7 @@ def _phase7(T, df_info, jobs, opt, telluric):
     for star in sorted({t[5] for t in todo}):
         c = mkspec_v6._star_coord(star)
         coords[star] = (c.ra.deg, c.dec.deg)
-    with ProcessPoolExecutor(max_workers=jobs, initializer=_init_worker, initargs=({}, opt, coords)) as ex:
+    with ProcessPoolExecutor(max_workers=jobs, mp_context=_MP, initializer=_init_worker, initargs=({}, opt, coords)) as ex:
         res7 = list(ex.map(_job_wave, todo))
     ok = [r for r in res7 if not r.get('failed')]
     for r in res7:
