@@ -10,10 +10,13 @@
 #ver 8.2 2026/12/12 S. Urabe
 #           研究室版 anascat_v10〜v18（H. Ogaki）から 3 件を取り込み: 観測地点の経度の誤記（anaew_v6, mkspec_v6）、
 #           ファイル名の大文字・小文字によらない天体名の判定と露光時間の小数への対応（df_info_v5）。名前の表に 36 の綴りを追加
+#           較正用フレームが欠けた夜も止めない: dark・flat・comp は近い夜から借り（cal_borrow.py、borrowed_cal.csv に記録）、
+#           標準星が無い夜は波長較正までで止める（Phase 8〜10 を飛ばす）。--no-borrow で以前と同じく止める
 #
 # ex) python anascat_v8.py 20230723 [--db /data/data/scat_alpy] [--telluric night_split] [--jobs 8] [--no-plots] [--save-2d]
 import sys
 import os
+import json
 import time
 # 並列に動かす子プロセスでは、numpy の行列計算を 1 スレッドにする（8 プロセス × 多スレッドで CPU を取り合うのを防ぐ）。
 # 子プロセスは起動時にこの環境変数を受け継いでから numpy を読み込む。
@@ -104,7 +107,7 @@ def _job_wave(job):
 
 
 # ---------------------------------------------------------------- 本体
-def ana(dir_date, dir_DB=None, telluric='night_split', upto=12, jobs=None, plots=True, save2d=False, start=1):
+def ana(dir_date, dir_DB=None, telluric='night_split', upto=12, jobs=None, plots=True, save2d=False, start=1, borrow=True):
     jobs = jobs or max(1, min(8, (os.cpu_count() or 2) - 1))
     if dir_DB is None:
         for d in ['/Users/pro-tsuboi2/Desktop/Share/SCAT_QL', '/data/data/scat_alpy',
@@ -112,6 +115,7 @@ def ana(dir_date, dir_DB=None, telluric='night_split', upto=12, jobs=None, plots
             if os.path.isdir(os.path.join(d, str(dir_date))):
                 dir_DB = d
                 break
+    dir_DB = os.path.abspath(dir_DB)
     print('===== {0} ===== (jobs={1}, plots={2}, telluric={3})'.format(dir_date, jobs, plots, telluric))
     os.chdir(dir_DB)
     T = PhaseTimer(dir_date, jobs)
@@ -120,11 +124,25 @@ def ana(dir_date, dir_DB=None, telluric='night_split', upto=12, jobs=None, plots
     if start <= 1:
         T.start('Phase1: Making df_info')
         from anapy_commands import df_info_v5 as df_info_mod
-        df_info_mod.make(dir_date)
-        # 較正画像が欠けていれば df_info_v5 は夜のディレクトリに LACK.log を書き、そこにいるまま戻る。
+        from anapy_commands import cal_borrow
+        night_dir = os.path.join(dir_DB, str(dir_date))
+        lack_json = os.path.join(night_dir, 'LACK.json')
+        cal_borrow.clear(night_dir)
+        # (2026/12/12 ver 8.2) 標準星が無くても止めない（波長較正までで止める）。dark・flat・comp が欠けていれば、
+        # 目的星を撮っている夜に限って、近い夜から借りて df_info を作り直す（借りた flat・comp の露光の dark が要ることがあるので最大 3 回）。
+        for _ in range(3):
+            df_info_mod.make(dir_date, allow_no_std=True)
+            os.chdir(dir_DB)                       # df_info_v5 は止まると夜のディレクトリにいるまま戻るので、そろえる
+            if not os.path.isfile(lack_json):
+                break
+            with open(lack_json) as f:
+                lack = json.load(f)
+            if lack['n_object'] == 0 or not borrow or not cal_borrow.borrow(dir_DB, dir_date, lack):
+                break
+        # 較正画像が欠けていれば df_info_v5 は夜のディレクトリに LACK.log を書く。
         # (2026/12/12) 以前は終了コード 0 で終わっていたので、全夜を流すスクリプトが成功と区別できなかった。終了コード 3 で知らせる。
-        if os.path.isfile(os.path.join(dir_DB, str(dir_date), 'LACK.log')):
-            print('較正画像が欠けているので止めます: ' + os.path.join(dir_DB, str(dir_date), 'LACK.log'), flush=True)
+        if os.path.isfile(os.path.join(night_dir, 'LACK.log')):
+            print('較正画像が欠けているので止めます: ' + os.path.join(night_dir, 'LACK.log'), flush=True)
             return 'lack'
     os.chdir(dir_date)
     try:
@@ -219,6 +237,11 @@ class _NoPlot:
 
 
 def _phase8to12(T, dir_date, upto, start, plots=True):
+    # (2026/12/12 ver 8.2) 標準星が無い夜（df_info に標準星の中央値の行が無い）は、強度較正と等価幅を飛ばす。
+    # 等価幅は Phase 9 の強度較正後のスペクトルを読むため。バルマー線の等価幅は scat_archive が波長較正後のスペクトルから測る。
+    if not (pd.read_csv('df_info.csv', index_col=0)['Head_name'] == 'standard_median').any():
+        print('標準星が無い夜なので、強度較正・等価幅（Phase 8〜10）を飛ばします', flush=True)
+        return
     # 8. 標準星で関数作成（v7 と同じ）
     T.start('Phase8: Making function for flux calibration')
     from anapy_commands import func_standard_cal
@@ -273,8 +296,9 @@ if __name__ == "__main__":
     ap.add_argument('--jobs', type=int, default=None, help='並列に処理するプロセスの数（既定: CPU 数 − 1, 最大 8）')
     ap.add_argument('--no-plots', dest='plots', action='store_false', help='確認用の図（1 フレーム 9 枚）を作らない')
     ap.add_argument('--save-2d', action='store_true', help='v7 と同じく trim / dark / flat の 2 次元 CSV も書く')
+    ap.add_argument('--no-borrow', dest='borrow', action='store_false', help='較正用フレーム（dark・flat・comp）が欠けていても、ほかの夜から借りない（以前と同じく止める）')
     ap.add_argument('--start', type=int, default=1, choices=[1, 6, 7],
                     help='この Phase から始める（例: 7 = 既にある 1 次元スペクトルから波長較正をやり直す）')
     a = ap.parse_args()
-    if ana(a.dir_date, a.db, a.telluric, a.upto, a.jobs, a.plots, a.save_2d, a.start) == 'lack':
+    if ana(a.dir_date, a.db, a.telluric, a.upto, a.jobs, a.plots, a.save_2d, a.start, a.borrow) == 'lack':
         sys.exit(3)

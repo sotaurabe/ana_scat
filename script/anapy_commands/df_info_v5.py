@@ -10,7 +10,9 @@ def fmt_exp(e):
 	return f'{e:g}'
 
 
-def make(obs_dir):
+def make(obs_dir, allow_no_std=False):
+	"""allow_no_std=True（anascat_v8 の ver 8.2 から）: 標準星が無くても止めずに df_info を作る（標準星の中央値の行を作らない）。
+	較正画像が欠けて止まるときは、LACK.log に加えて、何が欠けているかを LACK.json に書く（cal_borrow.py が読む）。"""
 
 	import pandas as pd
 	import numpy as np
@@ -340,11 +342,16 @@ def make(obs_dir):
 	#どれかがFalseならエラー吐いてスクリプト終了必要あり
 	message='==File Exist Check== \n COMP: ' + str(iscomp) + ' \n FLAT: ' + str(isflat) + '  \n Standard_Star: ' + str(isstandard) + ' \n DARK: ' + str(isdark)
 	print(Fore.BLUE + message + Style.RESET_ALL )
-	if iscomp and isflat and isstandard and isdark:
-	    print('Calibration file is OK')
-	    if os.path.isfile('LACK.log'): #前に走らせた時のLACK.logが残っていれば消す。
-	        os.remove('LACK.log')
+	if iscomp and isflat and isdark and (isstandard or allow_no_std):
+	    print('Calibration file is OK' if isstandard else 'Calibration file is OK（標準星は無いので、波長較正までで止める）')
+	    for f in ('LACK.log', 'LACK.json'): #前に走らせた時のLACK.logが残っていれば消す。
+	        if os.path.isfile(f):
+	            os.remove(f)
 	else: #解析ErrorするのでLACK.logを作って目印を残す
+		import json  # (2026/12/12 S.Urabe) 何が欠けているかを機械が読める形でも残す（cal_borrow.py が、ほかの夜から借りるのに使う）
+		json.dump(dict(comp=bool(iscomp), flat=bool(isflat), standard=bool(isstandard), dark=bool(isdark),
+		               dark_missing_exp=sorted(float(e) for e in ary_undark_exp if e not in ary_dark_exp),
+		               n_object=int(sum(1 for t in ary_stype_new if t == 'Object'))), open('LACK.json', 'w'))
 		print(Fore.RED + '=== CAUTION!! Calibration file is lacking ===' + Style.RESET_ALL )
 		errlog = open('LACK.log','w')
 		errlog.write(message)
@@ -382,32 +389,35 @@ def make(obs_dir):
 	df_flat['EXP-Time(sec)']=exp_flat
 	df_flat['First_name']='flat_median_' + fmt_exp(exp_flat) + 's.csv'
 	# 標準星の平均化File名作成
-	exp_stand=df_info.loc[df_info['Star_type']  == 'Standard', 'EXP-Time(sec)'].iloc[0]
-	name_stand=df_info.loc[df_info['Star_type']  == 'Standard', 'Star_name'].iloc[0]
-	df_stand=pd.DataFrame(np.zeros((1,num_columns)) )
-	df_stand[:] = np.nan
-	df_stand.columns=df_info.columns
-	df_stand['Head_name']='standard_median'
-	df_stand['EXP-Time(sec)']=exp_stand
-	df_stand['First_name']='standard_median_' + fmt_exp(exp_stand) + 's.csv'
-	df_stand['Star_type']='Standard_median'
-	df_stand['Star_name']=name_stand
+	if isstandard:  # (2026/12/12 S.Urabe) 標準星が無い夜（allow_no_std）は標準星の中央値の行を作らない
+	    exp_stand=df_info.loc[df_info['Star_type']  == 'Standard', 'EXP-Time(sec)'].iloc[0]
+	    name_stand=df_info.loc[df_info['Star_type']  == 'Standard', 'Star_name'].iloc[0]
+	    df_stand=pd.DataFrame(np.zeros((1,num_columns)) )
+	    df_stand[:] = np.nan
+	    df_stand.columns=df_info.columns
+	    df_stand['Head_name']='standard_median'
+	    df_stand['EXP-Time(sec)']=exp_stand
+	    df_stand['First_name']='standard_median_' + fmt_exp(exp_stand) + 's.csv'
+	    df_stand['Star_type']='Standard_median'
+	    df_stand['Star_name']=name_stand
 #多分ここいじればV5対応できるはず
-	ary_stand_stt=[] #撮像スタート時間
-	stand_stt_base=datetime.datetime.strptime(df_info.loc[df_info['Star_type']  == 'Standard', 'OBS-START_UTtime'].iloc[0], "%Y/%m/%d %H:%M:%S")
-	stand_num=(df_info['Star_type']  == 'Standard').sum()
-	stand_stt_delta_median=datetime.timedelta(0)
-	for stand in df_info.loc[df_info['Star_type']  == 'Standard', 'OBS-START_UTtime'].iloc :
-		#print(stand)
-		stand_stt=datetime.datetime.strptime(stand, "%Y/%m/%d %H:%M:%S")
-		#print(stand_stt)
-		stand_stt_delta = (stand_stt - stand_stt_base)/stand_num
-		#print(stand_stt_delta)
-		stand_stt_delta_median = stand_stt_delta_median + stand_stt_delta
+	    ary_stand_stt=[] #撮像スタート時間
+	    stand_stt_base=datetime.datetime.strptime(df_info.loc[df_info['Star_type']  == 'Standard', 'OBS-START_UTtime'].iloc[0], "%Y/%m/%d %H:%M:%S")
+	    stand_num=(df_info['Star_type']  == 'Standard').sum()
+	    stand_stt_delta_median=datetime.timedelta(0)
+	    for stand in df_info.loc[df_info['Star_type']  == 'Standard', 'OBS-START_UTtime'].iloc :
+	    	#print(stand)
+	    	stand_stt=datetime.datetime.strptime(stand, "%Y/%m/%d %H:%M:%S")
+	    	#print(stand_stt)
+	    	stand_stt_delta = (stand_stt - stand_stt_base)/stand_num
+	    	#print(stand_stt_delta)
+	    	stand_stt_delta_median = stand_stt_delta_median + stand_stt_delta
 
-	stand_stt_median = str(stand_stt_base + stand_stt_delta_median).replace("-","/")
+	    stand_stt_median = str(stand_stt_base + stand_stt_delta_median).replace("-","/")
 
-	df_stand['OBS-START_UTtime']=stand_stt_median
+	    df_stand['OBS-START_UTtime']=stand_stt_median
+	else:
+	    df_stand=pd.DataFrame(columns=df_info.columns)
 	#Darkそれぞれの露光時間の平均化File名作成
 	ary_darks_head=[]
 	ary_darks_exp=[]
@@ -423,7 +433,7 @@ def make(obs_dir):
 	df_darks['EXP-Time(sec)']=ary_darks_exp
 	df_darks['First_name']=ary_darks_first
 	#addするdf作成とそれに準ずる名前作成
-	df_add=pd.concat([df_comp, df_flat, df_stand, df_darks])  # pandas 2 対応（2026/12/03）
+	df_add=pd.concat([d for d in [df_comp, df_flat, df_stand, df_darks] if len(d)])  # pandas 2 対応（2026/12/03）
 	ary_add=df_add['First_name']
 	df_add['Name_dark']=[s.replace('.csv', '_dark.csv') for s in ary_add]
 	df_add['Name_flat']=[s.replace('.csv', '_flat.csv') for s in ary_add]
