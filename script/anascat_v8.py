@@ -118,8 +118,11 @@ def ana(dir_date, dir_DB=None, telluric='night_split', upto=12, jobs=None, plots
         T.start('Phase1: Making df_info')
         from anapy_commands import df_info_v5 as df_info_mod
         df_info_mod.make(dir_date)
-        if os.path.isfile('LACK.log'):
-            return
+        # 較正画像が欠けていれば df_info_v5 は夜のディレクトリに LACK.log を書き、そこにいるまま戻る。
+        # (2026/12/12) 以前は終了コード 0 で終わっていたので、全夜を流すスクリプトが成功と区別できなかった。終了コード 3 で知らせる。
+        if os.path.isfile(os.path.join(dir_DB, str(dir_date), 'LACK.log')):
+            print('較正画像が欠けているので止めます: ' + os.path.join(dir_DB, str(dir_date), 'LACK.log'), flush=True)
+            return 'lack'
     os.chdir(dir_date)
     try:
         _run(T, dir_date, telluric, upto, jobs, plots, save2d, start)
@@ -179,7 +182,7 @@ def _run(T, dir_date, telluric, upto, jobs, plots, save2d, start=1):
         _phase7(T, df_info, jobs, opt, telluric)
     if upto < 8:
         return
-    _phase8to12(T, dir_date, upto, start)
+    _phase8to12(T, dir_date, upto, start, plots)
 
 
 def _phase7(T, df_info, jobs, opt, telluric):
@@ -206,7 +209,13 @@ def _phase7(T, df_info, jobs, opt, telluric):
     mkspec.telluric_finalize(ok, telluric)
 
 
-def _phase8to12(T, dir_date, upto, start):
+class _NoPlot:
+    """pyplot の代わり。呼ばれても何もしない（--no-plots のとき、Phase 10 の確認用の図を作らない）。"""
+    def __getattr__(self, name):
+        return lambda *a, **k: None
+
+
+def _phase8to12(T, dir_date, upto, start, plots=True):
     # 8. 標準星で関数作成（v7 と同じ）
     T.start('Phase8: Making function for flux calibration')
     from anapy_commands import func_standard_cal
@@ -226,6 +235,9 @@ def _phase8to12(T, dir_date, upto, start):
     # 10. 等価幅測定（v7 と同じ）
     T.start('Phase10: Measuring line values(EW, Flux, Continuum)')
     from anapy_commands import anaew_v6 as anaew
+    if not plots:
+        # (2026/12/12) anaew_v6 の図（1 フレーム数枚の png）は Phase 10 の時間の大半を占める。数値（CSV）は図と関係なく同じ。
+        anaew.plt = _NoPlot()
     df_info_g = df_info[df_info['Star_type'] == 'Object'].groupby('Star_name')
     for d_gp in df_info_g:
         star_name = d_gp[0]
@@ -261,4 +273,5 @@ if __name__ == "__main__":
     ap.add_argument('--start', type=int, default=1, choices=[1, 6, 7],
                     help='この Phase から始める（例: 7 = 既にある 1 次元スペクトルから波長較正をやり直す）')
     a = ap.parse_args()
-    ana(a.dir_date, a.db, a.telluric, a.upto, a.jobs, a.plots, a.save_2d, a.start)
+    if ana(a.dir_date, a.db, a.telluric, a.upto, a.jobs, a.plots, a.save_2d, a.start) == 'lack':
+        sys.exit(3)

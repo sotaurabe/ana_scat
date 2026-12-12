@@ -284,12 +284,16 @@ def fit_comp(sr, deg=5, shape_deg=2, lmin=LMIN, lmax=LMAX, lines=None, init=None
         pk = peak_of(Wn, sLn, sRn, f, sw)
         gi = np.round(pn).astype(int)[:, None] - xg0 + kk[None, :]          # (線, 帯)
         xx = (gi + xg0).astype(float)
-        P = lambda mu: profile(xx, mu[:, None], Wn[:, None], sLn[:, None], sRn[:, None], f, sw)
-        prof = P(pn) / pk[:, None]
+        # (2026/12/12) 中心の微分の列（free 成分の ±）は、その行だけ形を計算する。
+        # 以前は全部の線で形を 3 回計算してから微分の行だけを取り出していた（結果は同じで、波長較正が ~2 倍速い）。
         dn = is_deriv[near]
+        P = lambda mu, m: profile(xx[m], mu[m][:, None], Wn[m][:, None], sLn[m][:, None], sRn[m][:, None], f, sw)
+        prof = np.empty(xx.shape)
+        nd = ~dn
+        prof[nd] = P(pn, nd) / pk[nd][:, None]
         if dn.any():
             h = 0.05
-            prof[dn] = (P(pn - h)[dn] - P(pn + h)[dn]) / (2 * h) / pk[dn][:, None]
+            prof[dn] = (P(pn - h, dn) - P(pn + h, dn)) / (2 * h) / pk[dn][:, None]
         prof *= flat_w[near][:, None]
         ok = (gi >= 0) & (gi < ng)
         # (2026/12/03) 各列は ±HW 画素にしか値を持たないので疎行列で持つ（密な行列より 1 回の計算が ~10 倍速い）。
