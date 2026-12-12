@@ -1,0 +1,192 @@
+diff --git a/script/anapy_commands/mkspec_v7.py b/script/anapy_commands/mkspec_v7.py
+index f0df705..7d9bea2 100644
+--- a/script/anapy_commands/mkspec_v7.py
++++ b/script/anapy_commands/mkspec_v7.py
+@@ -255,7 +255,7 @@ def onedim(arr, rows, cols, comp, name_1dim, name_1dim_comp, plots=True):
+ 
+ 
+ # ---------------------------------------------------------------- 波長較正（Phase 7）
+-def wave(name_1dim, name_1dim_comp, date_time, exp_time, name_wave, Star_name, telluric='night_split', prev=None, plots=True):
++def wave(name_1dim, name_1dim_comp, date_time, exp_time, name_wave, Star_name, telluric='night_split', prev=None, plots=True, prev_blue=None, blue_starts=(0.0,)):
+ 	"""v6 の wave と同じ計算。df_info.csv は読み書きせず、記録する値を返す。
+ 	戻り値: (res, sol)。res は telluric_finalize に渡す dict（func: 波長解の 3 次近似、qc: 品質確認の行、bary: 太陽系重心補正の行）。"""
+ 	sr_mean = pd.read_csv(name_1dim_comp, index_col=0, dtype={0: int}).iloc[:, 0]
+@@ -271,7 +271,7 @@ def wave(name_1dim, name_1dim_comp, date_time, exp_time, name_wave, Star_name, t
+ 	func = np.polyfit(pp, sol['pix2lam'](pp), 3)
+ 	sr_source = pd.read_csv(name_1dim, index_col=0, dtype={0: int}).iloc[:, 0]
+ 	# (2026-12-05) 青い側（Hβ・Hγ・Hδ）は comp の青い線で別に当てた解を使う。5850 Å より赤い側（Hα）は sol と同じ。
+-	joined = wavecal_atlas.fit_comp_joined(sr_mean, red=sol)
++	joined = wavecal_atlas.fit_comp_joined(sr_mean, red=sol, prev=prev_blue, starts=blue_starts)
+ 	qc_row.update(blue_ok=joined['blue_ok'], blue_rel_resid=(joined['blue_qc']['rel_resid'] if joined['blue_qc'] else np.nan))
+ 	if not joined['blue_ok']:
+ 		print('  [wavecal QC] ' + name_1dim_comp + ': 青い側の解が失敗（青い側は赤い解の外挿のまま）')
+@@ -286,7 +286,9 @@ def wave(name_1dim, name_1dim_comp, date_time, exp_time, name_wave, Star_name, t
+ 		except Exception as e:
+ 			print('  [telluric] measure failed: ' + str(e))
+ 	res = dict(name_wave=name_wave, name_1dim=name_1dim, lam_obs=lam_obs, counts=sr_source.values, v_corr=v_corr, row=row,
+-	           func=func, qc=qc_row, bary=bary)
++	           func=func, qc=qc_row, bary=bary,
++	           warm=dict(red=dict(theta=sol['theta'], active=sol['active']),   # 同じ天体のほかのフレームの出発点に使う（anascat_v8 の Phase 7）
++	                     blue=(dict(theta=joined['blue']['theta'], active=joined['blue']['active']) if joined['blue'] is not None else None)))
+ 	if telluric in ('night', 'night_split', 'night_A', 'trend'):
+ 		return res, sol
+ 	lam = lam_obs
+diff --git a/script/anapy_commands/wavecal_atlas.py b/script/anapy_commands/wavecal_atlas.py
+index 79ee730..9273597 100644
+--- a/script/anapy_commands/wavecal_atlas.py
++++ b/script/anapy_commands/wavecal_atlas.py
+@@ -222,7 +222,7 @@ def fit_comp(sr, deg=5, shape_deg=2, lmin=LMIN, lmax=LMAX, lines=None, init=None
+     if lines is None:
+         lines = load_lines(lmin - 40, lmax + 40)
+     comps = build_components(lines, cluster_A=cluster_A, free_wl=free_wl)
+-    if prev is not None and init is None:
++    if prev is not None and init is None and 'init' in prev:
+         init = prev['init']
+     f0 = init if init is not None else initial_solution(sr)[0]
+     lam0 = f0(pix)
+@@ -501,11 +501,14 @@ def load_blue_lines():
+ _BLUE_LINES = None
+ 
+ 
+-def fit_comp_joined(sr, red=None, deg=BLUE_DEG):
++def fit_comp_joined(sr, red=None, deg=BLUE_DEG, prev=None, starts=(0.0,)):
+     """赤い解（fit_comp の既定）と青い解をつないだ波長解。
+     red: 同じ comp の fit_comp の結果（無ければ当てる）。
+     戻り値 dict: pix2lam（つないだ解）, red, blue（青い解。失敗したら None）, blue_ok, blue_qc。
+-    青い解が失敗したときは赤い解だけを返す（blue_ok=False）。5850 Å より赤い側はどちらでも赤い解と同じ。"""
++    青い解が失敗したときは赤い解だけを返す（blue_ok=False）。5850 Å より赤い側はどちらでも赤い解と同じ。
++    prev: 青い解の出発点（同じ夜・同じ天体の別のフレームの青い解の theta と active）。
++    starts: 初期解を 5850 Å より青い側でずらす量 [Å] の組。複数なら全部から解き、残差（rel_resid）が最小の解を採る。
++      (2026/12/12) 青い解は出発点によって Hγ の位置が最大 ~1.5 px 違う答えに落ちることがある（局所解）。"""
+     global _BLUE_LINES
+     if red is None:
+         red = fit_comp(sr)
+@@ -513,14 +516,23 @@ def fit_comp_joined(sr, red=None, deg=BLUE_DEG):
+         _BLUE_LINES = load_blue_lines()
+     b, c, d = BLUE_INIT
+ 
+-    def f0(p):
+-        w = red['pix2lam'](p); t = (w - LMIN) / 1000.0
+-        return w + np.where(w < LMIN, b * t + c * t ** 2 + d * t ** 3, 0.0)
+-    try:
+-        blue = fit_comp(sr, deg=deg, lmin=BLUE_LMIN, lmax=BLUE_LMAX, lines=_BLUE_LINES, init=f0)
+-        ok = bool(blue['qc'].get('success', True)) and blue['qc']['rel_resid'] < 0.05
+-    except Exception:
+-        blue, ok = None, False
++    def make_f0(sh):
++        def f0(p):
++            w = red['pix2lam'](p); t = (w - LMIN) / 1000.0
++            return w + np.where(w < LMIN, b * t + c * t ** 2 + d * t ** 3 + sh, 0.0)
++        return f0
++    blue, ok = None, False
++    for sh in starts:
++        try:
++            bl = fit_comp(sr, deg=deg, lmin=BLUE_LMIN, lmax=BLUE_LMAX, lines=_BLUE_LINES, init=make_f0(sh), prev=prev)
++        except Exception:
++            continue
++        o = bool(bl['qc'].get('success', True)) and bl['qc']['rel_resid'] < 0.05
++        if blue is None or (o and not ok) or (o == ok and bl['qc']['rel_resid'] < blue['qc']['rel_resid']):
++            blue, ok = bl, o
++    if prev is not None and not ok:
++        # 出発点（ほかのフレームの解）から解いて失敗したら、出発点を使わずに複数の初期解から解き直す
++        return fit_comp_joined(sr, red=red, deg=deg, prev=None, starts=(-4.0, -2.0, 0.0, 2.0, 4.0))
+     j0, j1 = JOIN_A
+ 
+     def pix2lam(p):
+diff --git a/script/anascat_v8.py b/script/anascat_v8.py
+index eb233aa..eee27b0 100644
+--- a/script/anascat_v8.py
++++ b/script/anascat_v8.py
+@@ -99,11 +99,18 @@ def _job_onedim(job):
+     return name_flat, name_1dim, r
+ 
+ 
++# (2026/12/12) 基準フレームの青い解は 5 つの出発点から解き、残差が最小のものを採る（局所解を避ける）。同じ天体の残りはそこから始める。
++_BLUE_STARTS = (-4.0, -2.0, 0.0, 2.0, 4.0)
++
++
+ def _job_wave(job):
+-    """1 フレームを波長較正する。前のフレームの解は初期値に使わない（結果が処理の順番によらないように）。"""
+-    in_wave, in_comp, date_time, exp, out_wave, star = job
++    """1 フレームを波長較正する。warm は出発点（同じ天体の基準フレームの解）。None なら 1 から解く。
++    出発点は天体ごとに決まった 1 フレームから取るので、結果は処理の順番によらない。"""
++    in_wave, in_comp, date_time, exp, out_wave, star, warm = job
+     try:
+-        res, _ = mkspec.wave(in_wave, in_comp, date_time, exp, out_wave, star, telluric=_OPT['telluric'], prev=None, plots=_OPT['plots'])
++        res, _ = mkspec.wave(in_wave, in_comp, date_time, exp, out_wave, star, telluric=_OPT['telluric'], plots=_OPT['plots'],
++                             prev=warm['red'] if warm else None, prev_blue=warm['blue'] if warm else None,
++                             blue_starts=_BLUE_STARTS if (warm is None and _OPT.get('warm', True)) else (0.0,))
+     except Exception as e:
+         print('  [wave] failed: ' + out_wave + ': ' + str(e), flush=True)
+         res = dict(name_wave=out_wave, failed=True)
+@@ -112,7 +119,7 @@ def _job_wave(job):
+ 
+ 
+ # ---------------------------------------------------------------- 本体
+-def ana(dir_date, dir_DB=None, telluric='night_split', upto=12, jobs=None, plots=True, save2d=False, start=1, borrow=True):
++def ana(dir_date, dir_DB=None, telluric='night_split', upto=12, jobs=None, plots=True, save2d=False, start=1, borrow=True, warm=True):
+     jobs = jobs or max(1, min(8, (os.cpu_count() or 2) - 1))
+     if dir_DB is None:
+         for d in ['/Users/pro-tsuboi2/Desktop/Share/SCAT_QL', '/data/data/scat_alpy',
+@@ -151,7 +158,7 @@ def ana(dir_date, dir_DB=None, telluric='night_split', upto=12, jobs=None, plots
+             return 'lack'
+     os.chdir(dir_date)
+     try:
+-        _run(T, dir_date, telluric, upto, jobs, plots, save2d, start)
++        _run(T, dir_date, telluric, upto, jobs, plots, save2d, start, warm)
+     finally:
+         T.write()
+         os.chdir('..')
+@@ -189,13 +196,13 @@ def _phase2to6(T, df_info, upto, jobs, opt):
+     df_info.to_csv('df_info.csv')
+ 
+ 
+-def _run(T, dir_date, telluric, upto, jobs, plots, save2d, start=1):
++def _run(T, dir_date, telluric, upto, jobs, plots, save2d, start=1, warm=True):
+     _single_thread_children(jobs)
+     df_info = pd.read_csv('df_info.csv', index_col=0)
+     if upto < 2:
+         return
+ 
+-    opt = dict(plots=plots, save2d=save2d, telluric=telluric)
++    opt = dict(plots=plots, save2d=save2d, telluric=telluric, warm=warm)
+     if start <= 6:
+         _phase2to6(T, df_info, upto, jobs, opt)
+         if upto < 7:
+@@ -221,7 +228,23 @@ def _phase7(T, df_info, jobs, opt, telluric):
+         c = mkspec_v6._star_coord(star)
+         coords[star] = (c.ra.deg, c.dec.deg)
+     with ProcessPoolExecutor(max_workers=jobs, mp_context=_MP, initializer=_init_worker, initargs=({}, opt, coords)) as ex:
+-        res7 = list(ex.map(_job_wave, todo))
++        if not opt.get('warm', True):
++            res7 = list(ex.map(_job_wave, [t + (None,) for t in todo]))
++        else:
++            # (2026/12/12) 天体ごとに最初のフレームだけ 1 から解き、同じ天体の残りのフレームはその解を出発点にする。
++            # 同じ天体のフレームは星が同じ行に写るので、切り出した comp の波長解がほぼ同じ（2023-10-28 で Hα の位置のばらつき 0.01 px）。
++            # 当てはめの繰り返しが減って速くなる。天体が違うと行が違い、解が最大 0.6 px ずれるので、天体をまたいでは使わない。
++            ref = {}
++            for i, t in enumerate(todo):
++                ref.setdefault(t[5], i)
++            first = sorted(ref.values())
++            res7 = [None] * len(todo)
++            for i, r in zip(first, ex.map(_job_wave, [todo[i] + (None,) for i in first])):
++                res7[i] = r
++            rest = [i for i in range(len(todo)) if res7[i] is None]
++            warm = {todo[i][5]: res7[i].get('warm') for i in first}
++            for i, r in zip(rest, ex.map(_job_wave, [todo[i] + (warm[todo[i][5]],) for i in rest])):
++                res7[i] = r
+     ok = [r for r in res7 if not r.get('failed')]
+     for r in res7:
+         wlog(r['name_wave'], ok=not r.get('failed'))
+@@ -301,9 +324,10 @@ if __name__ == "__main__":
+     ap.add_argument('--jobs', type=int, default=None, help='並列に処理するプロセスの数（既定: CPU 数 − 1, 最大 8）')
+     ap.add_argument('--no-plots', dest='plots', action='store_false', help='確認用の図（1 フレーム 9 枚）を作らない')
+     ap.add_argument('--save-2d', action='store_true', help='v7 と同じく trim / dark / flat の 2 次元 CSV も書く')
++    ap.add_argument('--cold-wavecal', dest='warm', action='store_false', help='波長較正をすべてのフレームで 1 から解く（同じ天体の基準フレームの解を出発点にしない）')
+     ap.add_argument('--no-borrow', dest='borrow', action='store_false', help='較正用フレーム（dark・flat・comp）が欠けていても、ほかの夜から借りない（以前と同じく止める）')
+     ap.add_argument('--start', type=int, default=1, choices=[1, 6, 7],
+                     help='この Phase から始める（例: 7 = 既にある 1 次元スペクトルから波長較正をやり直す）')
+     a = ap.parse_args()
+-    if ana(a.dir_date, a.db, a.telluric, a.upto, a.jobs, a.plots, a.save_2d, a.start, a.borrow) == 'lack':
++    if ana(a.dir_date, a.db, a.telluric, a.upto, a.jobs, a.plots, a.save_2d, a.start, a.borrow, a.warm) == 'lack':
+         sys.exit(3)
