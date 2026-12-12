@@ -39,8 +39,12 @@ def _own_frames(night_dir, kind):
 
 
 def _exptime(path):
+    """露光時間。fits として読めないファイルは NaN（借りる候補から外れる）。"""
     from astropy.io import fits
-    return float(fits.getheader(path)['EXPTIME'])
+    try:
+        return float(fits.getheader(path)['EXPTIME'])
+    except Exception:
+        return float('nan')
 
 
 def _nights_by_distance(dir_DB, night):
@@ -59,6 +63,7 @@ def _find(dir_DB, night, kind, exptime=None):
     for gap, d in _nights_by_distance(dir_DB, night):
         dd = os.path.join(dir_DB, d)
         fs = _own_frames(dd, kind)
+        fs = [f for f in fs if _exptime(os.path.join(dd, f)) == _exptime(os.path.join(dd, f))]   # 読めない fits は借りない
         if exptime is not None:
             fs = [f for f in fs if abs(_exptime(os.path.join(dd, f)) - exptime) < 1e-6]
         if fs:

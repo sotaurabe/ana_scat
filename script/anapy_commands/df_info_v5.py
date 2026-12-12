@@ -28,6 +28,22 @@ def make(obs_dir, allow_no_std=False):
 	all=os.listdir()
 	ary_all=np.sort(all)
 	ary_all_fits= [s for s in ary_all if str(s).endswith('fit')] #文字列「fit」で終わるfileのみ抽出
+	# (2026/12/12 S.Urabe) fits として読めないファイル（書き込み途中で切れたものなど）は飛ばし、BADFITS.log に名前を残す。
+	# 以前は 1 枚でもあると Phase 1 ごと止まっていた
+	def _readable(f):
+		try:
+			h = ft.getheader(f)
+			return 'EXPTIME' in h and 'DATE-OBS' in h
+		except Exception:
+			return False
+	bad = [s for s in ary_all_fits if not _readable(s)]
+	if bad:
+		print('読めない fits を飛ばします: ' + ', '.join(bad))
+		with open('BADFITS.log', 'w') as f:
+			f.write('\n'.join(bad) + '\n')
+		ary_all_fits = [s for s in ary_all_fits if s not in bad]
+	elif os.path.isfile('BADFITS.log'):
+		os.remove('BADFITS.log')
 	num_fits=len(ary_all_fits)
 	num_columns=int(20) #今回作るcolumnの数
 	#全てnullのdf作成したいので、その準備
