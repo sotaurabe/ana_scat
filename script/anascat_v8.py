@@ -7,6 +7,9 @@
 #           ・Phase 6, 7 をフレームごとに並列に実行する（--jobs）
 #           ・確認用の図は --no-plots で省略できる
 #           ・各 Phase の所要時間を夜のディレクトリの anascat_time.csv に記録する
+#ver 8.2 2026/12/12 S. Urabe
+#           研究室版 anascat_v10〜v18（H. Ogaki）から 3 件を取り込み: 観測地点の経度の誤記（anaew_v6, mkspec_v6）、
+#           ファイル名の大文字・小文字によらない天体名の判定と露光時間の小数への対応（df_info_v5）。名前の表に 36 の綴りを追加
 #
 # ex) python anascat_v8.py 20230723 [--db /data/data/scat_alpy] [--telluric night_split] [--jobs 8] [--no-plots] [--save-2d]
 import sys

@@ -97,7 +97,7 @@ def ana(star_name, line, sval, LR):
 	radec = SkyCoord.from_name(star_name)
 	print('RaDec cord of {0} is {1}, {2}'.format(star_name, radec.ra.deg, radec.dec.deg))
 	print('Caution: anaew.py has 2 Warning and 2 pandas_warning only at first loop')
-	CAT = EarthLocation(lat=35.70839*u.deg, lon=130.74844*u.deg, height=25*u.m)
+	CAT = EarthLocation(lat=35.70839*u.deg, lon=139.74888*u.deg, height=25*u.m)  # (2026/12/12 S.Urabe) 経度の誤記 130.74844 を直した（研究室版 anaew_v7 と同じ）
 	ary_date_cen=[]
 	ary_mjd_cen=[]
 	ary_alt=[]

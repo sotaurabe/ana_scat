@@ -42,7 +42,7 @@ _WAVECAL_PREV = {}
 from astropy.time import Time
 _C_KMS = 299792.458
 # SCAT の位置（旧コードと同じ値）
-_SCAT_LOCATION = EarthLocation.from_geodetic(lon=130.74844 * u.deg, lat=35.70839 * u.deg, height=30 * u.m)
+_SCAT_LOCATION = EarthLocation.from_geodetic(lon=139.74888 * u.deg, lat=35.70839 * u.deg, height=30 * u.m)  # (2026/12/12 S.Urabe) 経度の誤記 130.74844 を直した（研究室版 mkspec_v7 と同じ）
 _COORD_CACHE = {}
 
 

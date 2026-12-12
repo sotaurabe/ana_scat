@@ -5,6 +5,11 @@ import os
 import sys
 import datetime
 
+def fmt_exp(e):
+	"""露光時間をファイル名に使うときの文字列（3.0 → '3'、0.5 → '0.5'）。整数の露光では以前の str(int) と同じ名前になる。"""
+	return f'{e:g}'
+
+
 def make(obs_dir):
 
 	import pandas as pd
@@ -58,6 +63,7 @@ def make(obs_dir):
 	ary_sname=[]
 	ary_stype=[]
 	for i in ary_all_fits:
+	    i = i.lower()  # (2026/12/12 S.Urabe) ファイル名の大文字・小文字によらず判定する（研究室版 df_info_v8 と同じ。2Ori・UXAri・Betelgeuse など）
 	    #標準星かそれ以外(目的星)か判断
 	    if '73cet' in i:
 	        ary_stype.append('Standard')
@@ -306,7 +312,7 @@ def make(obs_dir):
 	    exp = fits[0].header['EXPTIME']
 	    stt_T = fits[0].header['DATE-OBS']
 	    stt=stt_T.replace('T', ' ').replace('-','/')
-	    ary_exp.append(int(exp)) #とりあえず露光時間は整数で運用
+	    ary_exp.append(float(exp)) # (2026/12/12 S.Urabe) 0.5 秒などの端数の露光に対応（研究室版 df_info_v8 と同じ）。以前は int で切り捨てていた
 	    ary_stt.append(stt)
 	    
 	df_info['EXP-Time(sec)']=ary_exp
@@ -366,7 +372,7 @@ def make(obs_dir):
 	df_comp.columns=df_info.columns
 	df_comp['Head_name']='comp_median'
 	df_comp['EXP-Time(sec)']=exp_comp
-	df_comp['First_name']='comp_median_' + str(exp_comp) + 's.csv'
+	df_comp['First_name']='comp_median_' + fmt_exp(exp_comp) + 's.csv'
 	# FLATの平均化File名作成
 	exp_flat=df_info.loc[df_info['Head_name']  == 'flat', 'EXP-Time(sec)'].iloc[0]
 	df_flat=pd.DataFrame(np.zeros((1,num_columns)) )
@@ -374,7 +380,7 @@ def make(obs_dir):
 	df_flat.columns=df_info.columns
 	df_flat['Head_name']='flat_median'
 	df_flat['EXP-Time(sec)']=exp_flat
-	df_flat['First_name']='flat_median_' + str(exp_flat) + 's.csv'
+	df_flat['First_name']='flat_median_' + fmt_exp(exp_flat) + 's.csv'
 	# 標準星の平均化File名作成
 	exp_stand=df_info.loc[df_info['Star_type']  == 'Standard', 'EXP-Time(sec)'].iloc[0]
 	name_stand=df_info.loc[df_info['Star_type']  == 'Standard', 'Star_name'].iloc[0]
@@ -383,7 +389,7 @@ def make(obs_dir):
 	df_stand.columns=df_info.columns
 	df_stand['Head_name']='standard_median'
 	df_stand['EXP-Time(sec)']=exp_stand
-	df_stand['First_name']='standard_median_' + str(exp_stand) + 's.csv'
+	df_stand['First_name']='standard_median_' + fmt_exp(exp_stand) + 's.csv'
 	df_stand['Star_type']='Standard_median'
 	df_stand['Star_name']=name_stand
 #多分ここいじればV5対応できるはず
@@ -412,7 +418,7 @@ def make(obs_dir):
 	ary_darks_exp=ary_undark_exp
 	for i in ary_darks_exp:
 	    ary_darks_head.append('dark_median')
-	    ary_darks_first.append('dark_median_'+str(i)+'s.csv')
+	    ary_darks_first.append('dark_median_'+fmt_exp(i)+'s.csv')
 	df_darks['Head_name']=ary_darks_head
 	df_darks['EXP-Time(sec)']=ary_darks_exp
 	df_darks['First_name']=ary_darks_first
