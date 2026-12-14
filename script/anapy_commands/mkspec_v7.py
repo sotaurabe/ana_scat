@@ -264,6 +264,15 @@ def _balmer_pix(pix2lam, pix):
 	return {k: float(np.interp(l, w[o], pix[o])) for k, l in _BALMER_BLUE.items()}
 
 
+_BLUE_GRID = np.arange(3900.0, 5701.0, 100.0)
+
+
+def _grid_pix(pix2lam, pix):
+	"""3900–5700 Å（100 Å 刻み）が来る画素。候補の解が同じ谷か（形まで同じか）を比べるのに使う。"""
+	w = pix2lam(pix); o = np.argsort(w)
+	return np.interp(_BLUE_GRID, w[o], pix[o])
+
+
 def blue_start(name_1dim_comp, start, prev_red=None):
 	"""青い解を 1 つの出発点（初期解を 5850 Å より青い側で start [Å] ずらす）から 1 から解く。
 	Phase 7 の候補作り（天体ごとの候補フレーム × 出発点を並列に解く）に使う。戻り値: 残差・成否・Hδ〜Hβ が来る画素・赤い解と青い解の theta・active。"""
@@ -272,6 +281,7 @@ def blue_start(name_1dim_comp, start, prev_red=None):
 	j = wavecal_atlas.fit_comp_joined(sr_mean, red=sol, starts=(start,))
 	return dict(ok=j['blue_ok'], rel=(j['blue_qc']['rel_resid'] if j['blue_qc'] else np.inf),
 	            pix=_balmer_pix(j['pix2lam'], sr_mean.index.values.astype(float)),
+	            pixgrid=_grid_pix(j['pix2lam'], sr_mean.index.values.astype(float)),
 	            red=dict(theta=sol['theta'], active=sol['active']),
 	            blue=(dict(theta=j['blue']['theta'], active=j['blue']['active']) if j['blue'] is not None else None))
 

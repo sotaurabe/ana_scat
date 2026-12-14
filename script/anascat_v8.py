@@ -11,8 +11,9 @@
 #           研究室版 anascat_v10〜v18（H. Ogaki）から 3 件を取り込み: 観測地点の経度の誤記（anaew_v6, mkspec_v6）、
 #           ファイル名の大文字・小文字によらない天体名の判定と露光時間の小数への対応（df_info_v5）。名前の表に 36 の綴りを追加
 #ver 8.3 2026/12/14 S. Urabe
-#           青い側（Hβ〜Hδ）の波長解が一部のフレームで局所解に落ちる問題を直す（ana_scat Issue #2）。天体ごとに候補の解を 3 つ作り、
-#           全フレームをそれぞれから解いて、Hγ・Hβ の位置が最もそろう候補を採る（Phase 7。--cold-wavecal で ver 8.2 と同じ解き方）
+#           青い側（Hβ〜Hδ）の波長解が一部のフレームで局所解に落ちる問題を直す（ana_scat Issue #2）。天体ごとに候補の解を最大 4 つ作り、
+#           全フレームをそれぞれから解いて、星の光球の吸収線で青い側の目盛りが赤い側と最も合う候補を採る（線が見えない星は
+#           Hγ・Hβ の位置が最もそろう候補）。Phase 7。--cold-wavecal で ver 8.2 と同じ解き方。候補と選んだ理由は wavecal_blue_cands.csv
 #           較正用フレームが欠けた夜も止めない: dark・flat・comp は近い夜から借り（cal_borrow.py、borrowed_cal.csv に記録）、
 #           標準星が無い夜は波長較正までで止める（Phase 8〜10 を飛ばす）。--no-borrow で以前と同じく止める
 #
@@ -37,6 +38,7 @@ import pandas as pd
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from anapy_commands import mkspec_v7 as mkspec
 from anapy_commands import mkspec_v6
+from anapy_commands import telluric_corr, photo_check
 
 # 解析パラメータ（v7 と同じ）
 PIXX_MIN, PIXX_MAX, PIXY_MIN, PIXY_MAX = 500, 2749, 800, 1350
@@ -102,16 +104,26 @@ def _job_onedim(job):
     return name_flat, name_1dim, r
 
 
-# (2026/12/14 ver 8.3) 青い側（Hβ〜Hδ）の波長解の局所解を避ける（ana_scat Issue #2）。
-# 青い解は出発点によって Hγ が ~1 px、Hβ が数 px 違う答えに落ちる。残差（rel_resid）の差はわずかで、残差最小が正しいとは限らない
-# （2023-10-28 の II Peg では残差最小の候補が、星の光球の吸収線で測ると Hγ で +2.7 Å ずれていた）。
-# 同じ天体・同じ夜のフレームの比較光はほぼ同じ（Hα の位置のばらつき 0.01 px）なので、天体ごとに 1 つの解の「谷」にそろえる:
-#   1. 候補: 天体ごとに時間の離れた最大 3 フレーム（最初・真ん中・最後）を、5 つの出発点から 1 から解き、フレームごとに残差最小を採る
+# (2026/12/14–15 ver 8.3) 青い側（Hβ〜Hδ）の波長解の局所解を避ける（ana_scat Issue #2）。
+# 青い解は出発点によって Hγ が ~1 px、Hβ が数 px 違う答えに落ちる。残差（rel_resid）の差はわずかで、残差最小が正しいとは限らない。
+# 同じ天体・同じ夜のフレームの比較光はほぼ同じ（Hα の位置のばらつき 0.01 px）なので、天体ごとに 1 つの解の「谷」にそろえ、
+# どの谷にするかは星の光球の吸収線で選ぶ:
+#   1. 候補: 天体ごとに時間の離れた最大 3 フレーム（最初・真ん中・最後）を 5 つの出発点から 1 から解く。成功した解のうち
+#      3900–5700 Å の位置が _SAME_PX より離れたもの（別の谷）を、残差の小さい順に最大 _N_CANDS 個
 #   2. 全フレームを、各候補の解から始めて解く
-#   3. 天体ごとに、全フレームで Hγ・Hβ の位置が最もそろう候補を 1 つ採る（ばらつきが同程度なら残差の合計が小さい方）
-# 1 の（候補 × 出発点）と 2 のフレームは、天体をまたいでまとめて並列に解くので、基準フレームを解く間にほかの並列が待たない。
+#   3. 候補ごとに天体の全フレームを積み重ね、光球の吸収線で E（青い窓と赤い窓の速度の差を波長に直したもの。photo_check.py）を測り、
+#      まず全フレームで Hγ・Hβ の位置が最もそろう候補を選び（ばらつきが同程度なら残差の合計が小さい方）、Σ(E/誤差)² が
+#      それより _PHOTO_DCHI2 以上小さい候補があれば、Σ(E/誤差)² が最小の候補に乗り換える。乗り換え先は、そろい方が最もよい候補から
+#      _SPREAD_TOL 以内の候補に限る（2023-10-28 の II Peg では、光球の線でよく合う候補から始めると 36 枚中 5〜9 枚が別の谷に落ちた）。光球の線が見えない星
+#      （高温の星・S/N が低い夜。積み重ねた赤い窓の r < 0.5）は、そろい方だけで選ぶ。
+#      (2026-12-15) 2023-10-28 の UX Ari では最もそろう候補の E_Hγ が +1.7 Å で、光球の線で乗り換えた
+# 1 の（候補フレーム × 出発点）と 2 のフレームは、天体をまたいでまとめて並列に解くので、基準フレームを解く間にほかの並列が待たない。
 _BLUE_STARTS = (-4.0, -2.0, 0.0, 2.0, 4.0)
-_N_CANDS = 3
+_N_CANDS = 4
+_SAME_PX = 0.1     # 候補の解を同じ谷とみなす、3900–5700 Å の位置の差の最大 [px]
+_SPREAD_TOL = 0.1    # 光球の線で選べるのは、Hγ・Hβ の標準偏差の和が最小の候補より、これ以内の候補だけ [px]
+_PHOTO_DCHI2 = 4.0   # 光球の線の Σ(E/誤差)² がこれより小さくなる候補があれば乗り換える（約 2σ）
+_MAX_STACK = 40   # E を測るときに積み重ねるフレームの最大数（時刻の等間隔に選ぶ）
 
 
 def _job_blue_start(job):
@@ -141,7 +153,7 @@ def _job_wave(job):
 
 def _choose_blue(rs):
     """同じ天体のフレームの結果 rs（それぞれ blue_alt を持つ）から、使う青い解の候補を 1 つ選ぶ。
-    戻り値: (候補の名前, {候補: (Hγ・Hβ の位置のばらつき [px], 残差の合計, 成功したフレーム数)})。"""
+    戻り値: (候補の名前, {候補: (Hγ・Hβ の位置の標準偏差の和 [px], 残差の合計, 成功したフレーム数)})。"""
     names = list(rs[0]['blue_alt'])
     score = {}
     for c in names:
@@ -149,11 +161,11 @@ def _choose_blue(rs):
         ok = [x for x in a if x['ok']]
         if not ok:
             score[c] = (np.inf, np.inf, 0); continue
-        mad = 0.0
+        sd = 0.0                                  # 標準偏差（一部のフレームだけ別の谷に落ちる候補も見逃さない）
         if len(ok) > 1:
             for k in ('Hg', 'Hb'):
-                v = np.array([x['pix'][k] for x in ok]); mad += float(np.median(np.abs(v - np.median(v))))
-        score[c] = (mad, float(sum(x['rel'] for x in ok)), len(ok))
+                sd += float(np.std([x['pix'][k] for x in ok]))
+        score[c] = (sd, float(sum(x['rel'] for x in ok)), len(ok))
     # 成功したフレームが多い候補を優先し、その中でばらつき（0.02 px 刻みで丸める）→ 残差の合計の順に小さいもの
     best = min(names, key=lambda c: (-score[c][2], round(score[c][0] / 0.02), score[c][1]))
     return best, score
@@ -286,6 +298,26 @@ def _phase7(T, df_info, jobs, opt, telluric):
     mkspec.telluric_finalize(ok, telluric)
 
 
+def _photo_by_cand(rs):
+    """候補ごとに、天体のフレーム（最大 _MAX_STACK 枚）を大気の補正（night_split）と太陽系重心の補正をしてから積み重ね、
+    光球の吸収線の E を測る。補正は赤い解だけで決まるので、どの候補でも同じ。"""
+    ns = telluric_corr.night_solution(pd.DataFrame([r['row'] for r in rs]))
+    d0, d1 = (ns['delta0_A'], ns['delta1_A_per_1000A']) if np.isfinite(ns.get('delta0_A', np.nan)) else (0.0, 0.0)
+    pick = [rs[i] for i in sorted({int(round(x)) for x in np.linspace(0, len(rs) - 1, min(len(rs), _MAX_STACK))})]
+    out = {}
+    for c in pick[0]['blue_alt']:
+        sp = []
+        for r in pick:
+            a = r['blue_alt'][c]
+            if not a['ok']:
+                continue
+            lam = telluric_corr.apply_split(a['lam_obs'], d0, d1 / 1000.0, d0) * (1.0 + r['v_corr'] / photo_check.C_KMS)
+            sp.append((lam, r['counts']))
+        y = photo_check.stack(sp)
+        out[c] = photo_check.measure(y) if y is not None else {}
+    return out
+
+
 def _phase7_cands(ex, todo):
     """ver 8.3 の波長較正（上の _BLUE_STARTS の説明）。ex は並列のプール、todo は _phase7 のフレームの組。"""
     by_star = {}
@@ -295,33 +327,59 @@ def _phase7_cands(ex, todo):
     for star, idx in by_star.items():
         pick = sorted({idx[0], idx[len(idx) // 2], idx[-1]})[:_N_CANDS]
         jobs1 += [(star, todo[i][4], todo[i][1], sh) for i in pick for sh in _BLUE_STARTS]
-    cands, red0 = {}, {}
-    for r in ex.map(_job_blue_start, jobs1):       # 候補ごとに、成功した中で残差最小の出発点の解
-        k = (r['star'], r['cand'])
-        if r['blue'] is None:
-            continue
-        cur = cands.get(k)
-        if cur is None or (r['ok'], -r['rel']) > (cur['ok'], -cur['rel']):
-            cands[k] = r
-        red0.setdefault(r['star'], r['red'])
+    sols, red0 = {}, {}
+    for r in ex.map(_job_blue_start, jobs1):       # 成功した解をすべて集める
+        if r['blue'] is not None and r['ok']:
+            sols.setdefault(r['star'], []).append(r)
+        if r['red'] is not None:
+            red0.setdefault(r['star'], r['red'])
     warm = {}
     for star in by_star:
-        cs = [(k[1], v['blue']) for k, v in sorted(cands.items()) if k[0] == star]
-        warm[star] = dict(red=red0.get(star), cands=cs) if cs else None
+        cs = []
+        for r in sorted(sols.get(star, []), key=lambda r: r['rel']):   # 残差の小さい順に、別の谷だけ
+            if all(np.max(np.abs(r['pixgrid'] - u['pixgrid'])) > _SAME_PX for u in cs):
+                cs.append(r)
+        cs = cs[:_N_CANDS]
+        warm[star] = dict(red=red0.get(star), cands=[('{}@{:+.0f}'.format(r['cand'].replace('_wave.csv', ''), r['start']), r['blue']) for r in cs]) if cs else None
     res7 = list(ex.map(_job_wave, [t + (warm[t[5]],) for t in todo]))
+    rows, frows = [], []
     for star, idx in by_star.items():
         rs = [res7[i] for i in idx if not res7[i].get('failed') and res7[i].get('blue_alt')]
         if not rs:
             continue
+        frows += [dict(Star_name=star, Name_wave=r['name_wave'], cand=c, ok=a['ok'], rel=a['rel'], **{'pix_' + k: v for k, v in a['pix'].items()})
+                  for r in rs for c, a in r['blue_alt'].items()]
         best, score = _choose_blue(rs)
-        print('  [wave] {}: 青い解の候補 {} を使う（{}）'.format(star, best, ', '.join(
-            '{}: ばらつき {:.3f} px 残差計 {:.3f} 成功 {}'.format(c, *score[c]) for c in score)), flush=True)
+        how = 'spread'
+        photo = _photo_by_cand(rs) if len(score) > 1 else {}
+        nmax = max(v[2] for v in score.values())
+        smin = min(v[0] for v in score.values() if v[2] == nmax)
+        ok_c = [c for c in score if score[c][2] == nmax and score[c][0] <= smin + _SPREAD_TOL]   # そろう候補だけ
+        e = {c: photo_check.chi2(photo.get(c, {})) for c in ok_c}
+        e = {c: v for c, v in e.items() if np.isfinite(v[0]) and v[1] > 0}
+        if best in e and len({v[1] for v in e.values()}) == 1:   # 同じ数の線が測れた候補どうしで比べる
+            pb = min(e, key=lambda c: e[c][0])
+            if e[best][0] - e[pb][0] > _PHOTO_DCHI2:            # そろい方で選んだ候補より、光球の線ではっきり合うときだけ乗り換える
+                best, how = pb, 'photo'
+            else:
+                how = 'spread+photo'
+        for c in score:
+            m = photo.get(c, {})
+            rows.append(dict(Star_name=star, cand=c, chosen=(c == best), how=how, spread_px=score[c][0], rel_sum=score[c][1], n_ok=score[c][2],
+                             photo_chi2=photo_check.chi2(m)[0], **{k: m.get(k, np.nan) for k in
+                             ['r_red', 'E_Hb_A', 'E_Hb_err_A', 'r_Hb', 'E_Hg_A', 'E_Hg_err_A', 'r_Hg', 'E_Hd_A', 'E_Hd_err_A', 'r_Hd']}))
+        print('  [wave] {}: 青い解の候補 {} を使う（{}。{}）'.format(star, best, {'photo': '光球の吸収線で乗り換えた', 'spread+photo': 'そろい方で選び、光球の吸収線でも差が無い'}.get(how, 'そろい方で選んだ（光球の線が見えない）'),
+              ', '.join('{}: ばらつき {:.3f} px{}'.format(c, score[c][0], (' E²/σ² {:.1f}'.format(photo_check.chi2(photo[c])[0]) if c in photo else ''))
+                        for c in score)), flush=True)
         for r in rs:
             alt = r['blue_alt'][best]
             r['lam_obs'] = alt['lam_obs']
-            r['qc'].update(blue_ok=alt['ok'], blue_rel_resid=alt['rel'], blue_cand=best, blue_cand_spread_px=score[best][0],
+            r['qc'].update(blue_ok=alt['ok'], blue_rel_resid=alt['rel'], blue_cand=best, blue_cand_how=how, blue_cand_spread_px=score[best][0],
                            pix_Hd=alt['pix']['Hd'], pix_Hg=alt['pix']['Hg'], pix_Hb=alt['pix']['Hb'])
             r.pop('blue_alt')
+    if rows:
+        pd.DataFrame(rows).to_csv('wavecal_blue_cands.csv', index=False)   # 天体ごとの候補と、選んだ理由
+        pd.DataFrame(frows).to_csv('wavecal_blue_cands_frames.csv', index=False)   # フレーム × 候補の Hδ〜Hβ が来る画素と残差
     return res7
 
 
