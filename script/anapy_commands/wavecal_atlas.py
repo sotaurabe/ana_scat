@@ -222,7 +222,7 @@ def fit_comp(sr, deg=5, shape_deg=2, lmin=LMIN, lmax=LMAX, lines=None, init=None
     if lines is None:
         lines = load_lines(lmin - 40, lmax + 40)
     comps = build_components(lines, cluster_A=cluster_A, free_wl=free_wl)
-    if prev is not None and init is None:
+    if prev is not None and init is None and 'init' in prev:
         init = prev['init']
     f0 = init if init is not None else initial_solution(sr)[0]
     lam0 = f0(pix)
@@ -501,11 +501,14 @@ def load_blue_lines():
 _BLUE_LINES = None
 
 
-def fit_comp_joined(sr, red=None, deg=BLUE_DEG):
+def fit_comp_joined(sr, red=None, deg=BLUE_DEG, prev=None, starts=(0.0,)):
     """赤い解（fit_comp の既定）と青い解をつないだ波長解。
     red: 同じ comp の fit_comp の結果（無ければ当てる）。
     戻り値 dict: pix2lam（つないだ解）, red, blue（青い解。失敗したら None）, blue_ok, blue_qc。
-    青い解が失敗したときは赤い解だけを返す（blue_ok=False）。5850 Å より赤い側はどちらでも赤い解と同じ。"""
+    青い解が失敗したときは赤い解だけを返す（blue_ok=False）。5850 Å より赤い側はどちらでも赤い解と同じ。
+    prev: 青い解の出発点（同じ夜・同じ天体の別のフレームの青い解の theta と active）。
+    starts: 初期解を 5850 Å より青い側でずらす量 [Å] の組。複数なら全部から解き、残差（rel_resid）が最小の解を採る。
+      (2026/12/12) 青い解は出発点によって Hγ の位置が最大 ~1.5 px 違う答えに落ちることがある（局所解）。"""
     global _BLUE_LINES
     if red is None:
         red = fit_comp(sr)
@@ -513,14 +516,23 @@ def fit_comp_joined(sr, red=None, deg=BLUE_DEG):
         _BLUE_LINES = load_blue_lines()
     b, c, d = BLUE_INIT
 
-    def f0(p):
-        w = red['pix2lam'](p); t = (w - LMIN) / 1000.0
-        return w + np.where(w < LMIN, b * t + c * t ** 2 + d * t ** 3, 0.0)
-    try:
-        blue = fit_comp(sr, deg=deg, lmin=BLUE_LMIN, lmax=BLUE_LMAX, lines=_BLUE_LINES, init=f0)
-        ok = bool(blue['qc'].get('success', True)) and blue['qc']['rel_resid'] < 0.05
-    except Exception:
-        blue, ok = None, False
+    def make_f0(sh):
+        def f0(p):
+            w = red['pix2lam'](p); t = (w - LMIN) / 1000.0
+            return w + np.where(w < LMIN, b * t + c * t ** 2 + d * t ** 3 + sh, 0.0)
+        return f0
+    blue, ok = None, False
+    for sh in starts:
+        try:
+            bl = fit_comp(sr, deg=deg, lmin=BLUE_LMIN, lmax=BLUE_LMAX, lines=_BLUE_LINES, init=make_f0(sh), prev=prev)
+        except Exception:
+            continue
+        o = bool(bl['qc'].get('success', True)) and bl['qc']['rel_resid'] < 0.05
+        if blue is None or (o and not ok) or (o == ok and bl['qc']['rel_resid'] < blue['qc']['rel_resid']):
+            blue, ok = bl, o
+    if prev is not None and not ok:
+        # 出発点（ほかのフレームの解）から解いて失敗したら、出発点を使わずに複数の初期解から解き直す
+        return fit_comp_joined(sr, red=red, deg=deg, prev=None, starts=(-4.0, -2.0, 0.0, 2.0, 4.0))
     j0, j1 = JOIN_A
 
     def pix2lam(p):
