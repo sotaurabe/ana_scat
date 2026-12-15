@@ -5,7 +5,14 @@ import os
 import sys
 import datetime
 
-def make(obs_dir):
+def fmt_exp(e):
+	"""露光時間をファイル名に使うときの文字列（3.0 → '3'、0.5 → '0.5'）。整数の露光では以前の str(int) と同じ名前になる。"""
+	return f'{e:g}'
+
+
+def make(obs_dir, allow_no_std=False):
+	"""allow_no_std=True（anascat_v8 の ver 8.2 から）: 標準星が無くても止めずに df_info を作る（標準星の中央値の行を作らない）。
+	較正画像が欠けて止まるときは、LACK.log に加えて、何が欠けているかを LACK.json に書く（cal_borrow.py が読む）。"""
 
 	import pandas as pd
 	import numpy as np
@@ -21,6 +28,22 @@ def make(obs_dir):
 	all=os.listdir()
 	ary_all=np.sort(all)
 	ary_all_fits= [s for s in ary_all if str(s).endswith('fit')] #文字列「fit」で終わるfileのみ抽出
+	# (2026/12/12 S.Urabe) fits として読めないファイル（書き込み途中で切れたものなど）は飛ばし、BADFITS.log に名前を残す。
+	# 以前は 1 枚でもあると Phase 1 ごと止まっていた
+	def _readable(f):
+		try:
+			h = ft.getheader(f)
+			return 'EXPTIME' in h and 'DATE-OBS' in h
+		except Exception:
+			return False
+	bad = [s for s in ary_all_fits if not _readable(s)]
+	if bad:
+		print('読めない fits を飛ばします: ' + ', '.join(bad))
+		with open('BADFITS.log', 'w') as f:
+			f.write('\n'.join(bad) + '\n')
+		ary_all_fits = [s for s in ary_all_fits if s not in bad]
+	elif os.path.isfile('BADFITS.log'):
+		os.remove('BADFITS.log')
 	num_fits=len(ary_all_fits)
 	num_columns=int(20) #今回作るcolumnの数
 	#全てnullのdf作成したいので、その準備
@@ -58,6 +81,7 @@ def make(obs_dir):
 	ary_sname=[]
 	ary_stype=[]
 	for i in ary_all_fits:
+	    i = i.lower()  # (2026/12/12 S.Urabe) ファイル名の大文字・小文字によらず判定する（研究室版 df_info_v8 と同じ。2Ori・UXAri・Betelgeuse など）
 	    #標準星かそれ以外(目的星)か判断
 	    if '73cet' in i:
 	        ary_stype.append('Standard')
@@ -224,6 +248,65 @@ def make(obs_dir):
 	    	ary_sname.append("HD 251108")
 	    elif "bhvir" in i:
 	    	ary_sname.append("BH Vir")
+	    #追加_S.Urabe@20261212（df_info_v5_1 の yzcmi と、移管の調査で表に無かった名前。名前は Sesame で引けることを確かめた）
+	    #  既にある天体の綴りの違い
+	    elif "yzcmi" in i:
+	    	ary_sname.append("YZ CMi")
+	    elif "al3gol" in i or "al2gol" in i:
+	    	ary_sname.append("Algol")
+	    elif "bhcvn" in i:                          # sbhcvn も含む
+	    	ary_sname.append("BH CVn")
+	    elif "sig2gem" in i or "siggem" in i or "sigma2gem" in i:
+	    	ary_sname.append("sig Gem")
+	    elif "hr41099" in i:
+	    	ary_sname.append("HR1099")
+	    elif "v0773tau" in i:
+	    	ary_sname.append("V773 Tau")
+	    elif "v0835her" in i or "v2835her" in i:
+	    	ary_sname.append("V835 Her")
+	    elif "iiprg" in i:
+	    	ary_sname.append("II Peg")
+	    elif "imprg" in i:
+	    	ary_sname.append("IM Peg")
+	    elif "uxsri" in i:
+	    	ary_sname.append("UX Ari")
+	    elif "alrac" in i:
+	    	ary_sname.append("AR Lac")
+	    elif "brtalib" in i:
+	    	ary_sname.append("Beta Lib")
+	    elif "bu2cet" in i:
+	    	ary_sname.append("BU Cet")
+	    #  表に無かった天体
+	    elif "gamcas" in i:                         # gamcas2 も含む
+	    	ary_sname.append("gam Cas")
+	    elif "iottri" in i:
+	    	ary_sname.append("iot Tri")
+	    elif "v0837tau" in i or "v837tau" in i:
+	    	ary_sname.append("V837 Tau")
+	    elif "evlac" in i:
+	    	ary_sname.append("EV Lac")
+	    elif "aflep" in i:
+	    	ary_sname.append("AF Lep")
+	    elif "dhleo" in i:
+	    	ary_sname.append("DH Leo")
+	    elif "11lmi" in i:
+	    	ary_sname.append("11 LMi")
+	    elif "eieri" in i:
+	    	ary_sname.append("EI Eri")
+	    elif "eperi" in i:
+	    	ary_sname.append("EP Eri")
+	    elif "etahya" in i or "7hya" in i:          # 7 Hya = eta Hya
+	    	ary_sname.append("eta Hya")
+	    elif "42peg" in i:
+	    	ary_sname.append("42 Peg")
+	    elif "bcpsc" in i:
+	    	ary_sname.append("BC Psc")
+	    elif "eopsc" in i:
+	    	ary_sname.append("EO Psc")
+	    elif "21crt" in i:
+	    	ary_sname.append("21 Crt")
+	    elif "betelgeuse" in i:
+	    	ary_sname.append("Betelgeuse")
 	    else:
 	        ary_sname.append(np.nan)
 	#目的星と判断されているが目的星ではないデータを区別する
@@ -247,7 +330,7 @@ def make(obs_dir):
 	    exp = fits[0].header['EXPTIME']
 	    stt_T = fits[0].header['DATE-OBS']
 	    stt=stt_T.replace('T', ' ').replace('-','/')
-	    ary_exp.append(int(exp)) #とりあえず露光時間は整数で運用
+	    ary_exp.append(float(exp)) # (2026/12/12 S.Urabe) 0.5 秒などの端数の露光に対応（研究室版 df_info_v8 と同じ）。以前は int で切り捨てていた
 	    ary_stt.append(stt)
 	    
 	df_info['EXP-Time(sec)']=ary_exp
@@ -275,11 +358,16 @@ def make(obs_dir):
 	#どれかがFalseならエラー吐いてスクリプト終了必要あり
 	message='==File Exist Check== \n COMP: ' + str(iscomp) + ' \n FLAT: ' + str(isflat) + '  \n Standard_Star: ' + str(isstandard) + ' \n DARK: ' + str(isdark)
 	print(Fore.BLUE + message + Style.RESET_ALL )
-	if iscomp and isflat and isstandard and isdark:
-	    print('Calibration file is OK')
-	    if os.path.isfile('LACK.log'): #前に走らせた時のLACK.logが残っていれば消す。
-	        os.remove('LACK.log')
+	if iscomp and isflat and isdark and (isstandard or allow_no_std):
+	    print('Calibration file is OK' if isstandard else 'Calibration file is OK（標準星は無いので、波長較正までで止める）')
+	    for f in ('LACK.log', 'LACK.json'): #前に走らせた時のLACK.logが残っていれば消す。
+	        if os.path.isfile(f):
+	            os.remove(f)
 	else: #解析ErrorするのでLACK.logを作って目印を残す
+		import json  # (2026/12/12 S.Urabe) 何が欠けているかを機械が読める形でも残す（cal_borrow.py が、ほかの夜から借りるのに使う）
+		json.dump(dict(comp=bool(iscomp), flat=bool(isflat), standard=bool(isstandard), dark=bool(isdark),
+		               dark_missing_exp=sorted(float(e) for e in ary_undark_exp if e not in ary_dark_exp),
+		               n_object=int(sum(1 for t in ary_stype_new if t == 'Object'))), open('LACK.json', 'w'))
 		print(Fore.RED + '=== CAUTION!! Calibration file is lacking ===' + Style.RESET_ALL )
 		errlog = open('LACK.log','w')
 		errlog.write(message)
@@ -307,7 +395,7 @@ def make(obs_dir):
 	df_comp.columns=df_info.columns
 	df_comp['Head_name']='comp_median'
 	df_comp['EXP-Time(sec)']=exp_comp
-	df_comp['First_name']='comp_median_' + str(exp_comp) + 's.csv'
+	df_comp['First_name']='comp_median_' + fmt_exp(exp_comp) + 's.csv'
 	# FLATの平均化File名作成
 	exp_flat=df_info.loc[df_info['Head_name']  == 'flat', 'EXP-Time(sec)'].iloc[0]
 	df_flat=pd.DataFrame(np.zeros((1,num_columns)) )
@@ -315,34 +403,37 @@ def make(obs_dir):
 	df_flat.columns=df_info.columns
 	df_flat['Head_name']='flat_median'
 	df_flat['EXP-Time(sec)']=exp_flat
-	df_flat['First_name']='flat_median_' + str(exp_flat) + 's.csv'
+	df_flat['First_name']='flat_median_' + fmt_exp(exp_flat) + 's.csv'
 	# 標準星の平均化File名作成
-	exp_stand=df_info.loc[df_info['Star_type']  == 'Standard', 'EXP-Time(sec)'].iloc[0]
-	name_stand=df_info.loc[df_info['Star_type']  == 'Standard', 'Star_name'].iloc[0]
-	df_stand=pd.DataFrame(np.zeros((1,num_columns)) )
-	df_stand[:] = np.nan
-	df_stand.columns=df_info.columns
-	df_stand['Head_name']='standard_median'
-	df_stand['EXP-Time(sec)']=exp_stand
-	df_stand['First_name']='standard_median_' + str(exp_stand) + 's.csv'
-	df_stand['Star_type']='Standard_median'
-	df_stand['Star_name']=name_stand
+	if isstandard:  # (2026/12/12 S.Urabe) 標準星が無い夜（allow_no_std）は標準星の中央値の行を作らない
+	    exp_stand=df_info.loc[df_info['Star_type']  == 'Standard', 'EXP-Time(sec)'].iloc[0]
+	    name_stand=df_info.loc[df_info['Star_type']  == 'Standard', 'Star_name'].iloc[0]
+	    df_stand=pd.DataFrame(np.zeros((1,num_columns)) )
+	    df_stand[:] = np.nan
+	    df_stand.columns=df_info.columns
+	    df_stand['Head_name']='standard_median'
+	    df_stand['EXP-Time(sec)']=exp_stand
+	    df_stand['First_name']='standard_median_' + fmt_exp(exp_stand) + 's.csv'
+	    df_stand['Star_type']='Standard_median'
+	    df_stand['Star_name']=name_stand
 #多分ここいじればV5対応できるはず
-	ary_stand_stt=[] #撮像スタート時間
-	stand_stt_base=datetime.datetime.strptime(df_info.loc[df_info['Star_type']  == 'Standard', 'OBS-START_UTtime'].iloc[0], "%Y/%m/%d %H:%M:%S")
-	stand_num=(df_info['Star_type']  == 'Standard').sum()
-	stand_stt_delta_median=datetime.timedelta(0)
-	for stand in df_info.loc[df_info['Star_type']  == 'Standard', 'OBS-START_UTtime'].iloc :
-		#print(stand)
-		stand_stt=datetime.datetime.strptime(stand, "%Y/%m/%d %H:%M:%S")
-		#print(stand_stt)
-		stand_stt_delta = (stand_stt - stand_stt_base)/stand_num
-		#print(stand_stt_delta)
-		stand_stt_delta_median = stand_stt_delta_median + stand_stt_delta
+	    ary_stand_stt=[] #撮像スタート時間
+	    stand_stt_base=datetime.datetime.strptime(df_info.loc[df_info['Star_type']  == 'Standard', 'OBS-START_UTtime'].iloc[0], "%Y/%m/%d %H:%M:%S")
+	    stand_num=(df_info['Star_type']  == 'Standard').sum()
+	    stand_stt_delta_median=datetime.timedelta(0)
+	    for stand in df_info.loc[df_info['Star_type']  == 'Standard', 'OBS-START_UTtime'].iloc :
+	    	#print(stand)
+	    	stand_stt=datetime.datetime.strptime(stand, "%Y/%m/%d %H:%M:%S")
+	    	#print(stand_stt)
+	    	stand_stt_delta = (stand_stt - stand_stt_base)/stand_num
+	    	#print(stand_stt_delta)
+	    	stand_stt_delta_median = stand_stt_delta_median + stand_stt_delta
 
-	stand_stt_median = str(stand_stt_base + stand_stt_delta_median).replace("-","/")
+	    stand_stt_median = str(stand_stt_base + stand_stt_delta_median).replace("-","/")
 
-	df_stand['OBS-START_UTtime']=stand_stt_median
+	    df_stand['OBS-START_UTtime']=stand_stt_median
+	else:
+	    df_stand=pd.DataFrame(columns=df_info.columns)
 	#Darkそれぞれの露光時間の平均化File名作成
 	ary_darks_head=[]
 	ary_darks_exp=[]
@@ -353,12 +444,12 @@ def make(obs_dir):
 	ary_darks_exp=ary_undark_exp
 	for i in ary_darks_exp:
 	    ary_darks_head.append('dark_median')
-	    ary_darks_first.append('dark_median_'+str(i)+'s.csv')
+	    ary_darks_first.append('dark_median_'+fmt_exp(i)+'s.csv')
 	df_darks['Head_name']=ary_darks_head
 	df_darks['EXP-Time(sec)']=ary_darks_exp
 	df_darks['First_name']=ary_darks_first
 	#addするdf作成とそれに準ずる名前作成
-	df_add=pd.concat([df_comp, df_flat, df_stand, df_darks])  # pandas 2 対応（2026/12/03）
+	df_add=pd.concat([d for d in [df_comp, df_flat, df_stand, df_darks] if len(d)])  # pandas 2 対応（2026/12/03）
 	ary_add=df_add['First_name']
 	df_add['Name_dark']=[s.replace('.csv', '_dark.csv') for s in ary_add]
 	df_add['Name_flat']=[s.replace('.csv', '_flat.csv') for s in ary_add]

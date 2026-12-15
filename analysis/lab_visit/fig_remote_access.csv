@@ -1,0 +1,4 @@
+案,方法,つなぎ方,準備
+A,大学の VPN,Mac → VPN → maxi-tsuboi,大学が用意していれば
+B,Tailscale,両方から外へつなぐ（maxi-tsuboi に入口を開けない）,研究室で導入
+C,GCP VM の逆トンネル,maxi-tsuboi から VM へつなぎ続ける,研究室と GCP で設定

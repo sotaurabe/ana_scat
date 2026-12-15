@@ -255,9 +255,42 @@ def onedim(arr, rows, cols, comp, name_1dim, name_1dim_comp, plots=True):
 
 
 # ---------------------------------------------------------------- 波長較正（Phase 7）
-def wave(name_1dim, name_1dim_comp, date_time, exp_time, name_wave, Star_name, telluric='night_split', prev=None, plots=True):
+_BALMER_BLUE = {'Hd': 4101.74, 'Hg': 4340.47, 'Hb': 4861.33}
+
+
+def _balmer_pix(pix2lam, pix):
+	"""Hδ・Hγ・Hβ（静止波長）が来る画素の位置。青い解の候補を比べるのに使う。"""
+	w = pix2lam(pix); o = np.argsort(w)
+	return {k: float(np.interp(l, w[o], pix[o])) for k, l in _BALMER_BLUE.items()}
+
+
+_BLUE_GRID = np.arange(3900.0, 5701.0, 100.0)
+
+
+def _grid_pix(pix2lam, pix):
+	"""3900–5700 Å（100 Å 刻み）が来る画素。候補の解が同じ谷か（形まで同じか）を比べるのに使う。"""
+	w = pix2lam(pix); o = np.argsort(w)
+	return np.interp(_BLUE_GRID, w[o], pix[o])
+
+
+def blue_start(name_1dim_comp, start, prev_red=None):
+	"""青い解を 1 つの出発点（初期解を 5850 Å より青い側で start [Å] ずらす）から 1 から解く。
+	Phase 7 の候補作り（天体ごとの候補フレーム × 出発点を並列に解く）に使う。戻り値: 残差・成否・Hδ〜Hβ が来る画素・赤い解と青い解の theta・active。"""
+	sr_mean = pd.read_csv(name_1dim_comp, index_col=0, dtype={0: int}).iloc[:, 0]
+	sol = wavecal_atlas.fit_comp(sr_mean, prev=prev_red, return_model=True)
+	j = wavecal_atlas.fit_comp_joined(sr_mean, red=sol, starts=(start,))
+	return dict(ok=j['blue_ok'], rel=(j['blue_qc']['rel_resid'] if j['blue_qc'] else np.inf),
+	            pix=_balmer_pix(j['pix2lam'], sr_mean.index.values.astype(float)),
+	            pixgrid=_grid_pix(j['pix2lam'], sr_mean.index.values.astype(float)),
+	            red=dict(theta=sol['theta'], active=sol['active']),
+	            blue=(dict(theta=j['blue']['theta'], active=j['blue']['active']) if j['blue'] is not None else None))
+
+def wave(name_1dim, name_1dim_comp, date_time, exp_time, name_wave, Star_name, telluric='night_split', prev=None, plots=True, prev_blue=None, blue_starts=(0.0,), blue_cands=None):
 	"""v6 の wave と同じ計算。df_info.csv は読み書きせず、記録する値を返す。
-	戻り値: (res, sol)。res は telluric_finalize に渡す dict（func: 波長解の 3 次近似、qc: 品質確認の行、bary: 太陽系重心補正の行）。"""
+	戻り値: (res, sol)。res は telluric_finalize に渡す dict（func: 波長解の 3 次近似、qc: 品質確認の行、bary: 太陽系重心補正の行）。
+	blue_cands: [(名前, 青い解の theta・active), ...]。与えると、青い解を候補ごとにその解から始めて解き、
+	  res['blue_alt'][名前] に波長（lam_obs）・残差・Hδ〜Hβ が来る画素を入れる（どれを使うかは anascat_v8 の Phase 7 が天体ごとに決める）。
+	  lam_obs は最初の候補の解にしておく。"""
 	sr_mean = pd.read_csv(name_1dim_comp, index_col=0, dtype={0: int}).iloc[:, 0]
 	sol = wavecal_atlas.fit_comp(sr_mean, prev=prev, return_model=True)
 	qc = sol['qc']; flags = wavecal_atlas.qc_flags(qc)
@@ -271,11 +304,22 @@ def wave(name_1dim, name_1dim_comp, date_time, exp_time, name_wave, Star_name, t
 	func = np.polyfit(pp, sol['pix2lam'](pp), 3)
 	sr_source = pd.read_csv(name_1dim, index_col=0, dtype={0: int}).iloc[:, 0]
 	# (2026-12-05) 青い側（Hβ・Hγ・Hδ）は comp の青い線で別に当てた解を使う。5850 Å より赤い側（Hα）は sol と同じ。
-	joined = wavecal_atlas.fit_comp_joined(sr_mean, red=sol)
+	src_pix = sr_source.index.values.astype(float)
+	blue_alt = None
+	if blue_cands:
+		blue_alt = {}
+		for cname, cwarm in blue_cands:
+			j = wavecal_atlas.fit_comp_joined(sr_mean, red=sol, prev=cwarm)
+			blue_alt[cname] = dict(lam_obs=j['pix2lam'](src_pix), ok=j['blue_ok'], rel=(j['blue_qc']['rel_resid'] if j['blue_qc'] else np.nan),
+			                       pix=_balmer_pix(j['pix2lam'], src_pix))
+			if cname == blue_cands[0][0]:
+				joined = j
+	else:
+		joined = wavecal_atlas.fit_comp_joined(sr_mean, red=sol, prev=prev_blue, starts=blue_starts)
 	qc_row.update(blue_ok=joined['blue_ok'], blue_rel_resid=(joined['blue_qc']['rel_resid'] if joined['blue_qc'] else np.nan))
 	if not joined['blue_ok']:
 		print('  [wavecal QC] ' + name_1dim_comp + ': 青い側の解が失敗（青い側は赤い解の外挿のまま）')
-	lam_obs = joined['pix2lam'](sr_source.index.values.astype(float))
+	lam_obs = joined['pix2lam'](src_pix)
 	t_mid = Time(str(date_time).replace('/', '-'), scale='utc') + float(exp_time) / 2.0 * u.s
 	v_corr = _barycentric_vcorr(Star_name, t_mid)
 	bary = dict(Name_1dim=name_1dim, Star_name=Star_name, t_mid_utc=t_mid.isot, jd_mid=t_mid.jd, v_corr_kms=v_corr, dlam_ha_A=6562.8 * v_corr / _C_KMS)
@@ -286,7 +330,9 @@ def wave(name_1dim, name_1dim_comp, date_time, exp_time, name_wave, Star_name, t
 		except Exception as e:
 			print('  [telluric] measure failed: ' + str(e))
 	res = dict(name_wave=name_wave, name_1dim=name_1dim, lam_obs=lam_obs, counts=sr_source.values, v_corr=v_corr, row=row,
-	           func=func, qc=qc_row, bary=bary)
+	           func=func, qc=qc_row, bary=bary, blue_alt=blue_alt,
+	           warm=dict(red=dict(theta=sol['theta'], active=sol['active']),   # 同じ天体のほかのフレームの出発点に使う（anascat_v8 の Phase 7）
+	                     blue=(dict(theta=joined['blue']['theta'], active=joined['blue']['active']) if joined['blue'] is not None else None)))
 	if telluric in ('night', 'night_split', 'night_A', 'trend'):
 		return res, sol
 	lam = lam_obs
