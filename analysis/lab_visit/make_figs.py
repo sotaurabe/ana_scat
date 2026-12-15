@@ -13,11 +13,12 @@ S = pd.DataFrame([
     ('7. 自宅から入れるようにする（Tailscale）', 30, '必須'),
     ('8. 研究室にいるうちに、別の回線から入れるか確かめる', 10, '必須'),
     ('9. ver 8.3 で全夜の Phase 7〜10 を流し始める（終わるのは約 1 日後）', 15, '必須'),
+    ('10. PHAST の分光を解析して COA に取り込む', 25, 'PHAST'),
 ], columns=['step', 'min', 'kind'])
 S.to_csv('fig_lab_steps.csv', index=False)
-fig, ax = plt.subplots(figsize=(8.6, 4.1))
+fig, ax = plt.subplots(figsize=(8.6, 4.5))
 y = range(len(S))[::-1]
-c = S.kind.map({'必須': '#1f77b4', '確認': '#aaaaaa'})
+c = S.kind.map({'必須': '#1f77b4', '確認': '#aaaaaa', 'PHAST': '#9467bd'})   # PHAST は COA の機器の色
 ax.barh(list(y), S['min'], color=c)
 ax.set_yticks(list(y)); ax.set_yticklabels(S.step, fontsize=9)
 ax.set_xlabel('時間の目安 [分]')
