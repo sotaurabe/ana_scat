@@ -1,0 +1,11 @@
+concurrent,machine,frame,cold_s,realtime_s
+10,arm,impeg_30s_001_1dim.csv,5.955,1.046
+10,arm,impeg_30s_002_1dim.csv,,1.81
+10,arm,impeg_30s_003_1dim.csv,,2.253
+10,arm,impeg_30s_004_1dim.csv,,1.938
+10,arm,impeg_30s_005_1dim.csv,,1.911
+10,arm,impeg_30s_006_1dim.csv,,1.34
+10,arm,impeg_30s_007_1dim.csv,,1.255
+10,arm,impeg_30s_008_1dim.csv,,1.771
+10,arm,impeg_30s_009_1dim.csv,,2.244
+10,arm,impeg_30s_010_1dim.csv,,1.989

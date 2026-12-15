@@ -1,0 +1,13 @@
+name,gb6_single,gb6_source,cores,price_jpy,price_source,realtime_s,cold_s
+"maxi-tsuboi（今）
+i7-6800K",1236,Geekbench Browser 集計,6,0,—,3.9813517241379306,12.796968103448275
+"Mac mini
+M6",4007,Geekbench Browser 集計（3403 件の平均）,12,149800,価格.com ニュース 2026-08,1.287315198402795,4.137723234339905
+"Mac mini
+M5 Pro 18 コア",4290,topcpu.net,18,335800,smartwatchlife.jp 2026-08（24GB/512GB）,1.2023944055944056,3.8647685314685316
+"MacBook Pro 14""
+M5 Pro 15 コア",4242,Wccftech（18 コアの値。single は同じとみなす）,15,429800,Amazon.co.jp（24GB/1TB）,1.216,3.9085
+"Mac Studio
+M5 Max 18 コア",4260,Notebookcheck,18,419800,gori.me・PC Watch 2026-08（36GB/512GB）,1.2108619718309859,3.8919852112676057
+"自作・BTO
+Ryzen 9 9950X",3400,Club386・Notebookcheck（3359〜3447）,16,238480,パソコンショップ SEVEN（最安構成）,1.5171388235294117,4.876428529411765

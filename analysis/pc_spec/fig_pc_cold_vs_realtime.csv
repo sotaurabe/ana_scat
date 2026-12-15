@@ -1,0 +1,13 @@
+machine,frame,cold_s,realtime_s
+arm,impeg_30s_001_1dim.csv,4.294,0.727
+arm,impeg_30s_002_1dim.csv,4.188,1.179
+arm,impeg_30s_003_1dim.csv,3.88,1.53
+arm,impeg_30s_004_1dim.csv,4.016,1.274
+arm,impeg_30s_005_1dim.csv,4.241,1.3
+arm,impeg_30s_006_1dim.csv,3.587,0.862
+arm,impeg_30s_007_1dim.csv,3.937,0.905
+arm,impeg_30s_008_1dim.csv,4.193,1.19
+arm,impeg_30s_009_1dim.csv,3.684,1.49
+arm,impeg_30s_010_1dim.csv,3.353,1.344
+arm,impeg_30s_011_1dim.csv,3.724,0.718
+arm,impeg_30s_012_1dim.csv,3.692,1.242
