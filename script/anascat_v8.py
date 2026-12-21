@@ -16,6 +16,12 @@
 #           Hγ・Hβ の位置が最もそろう候補）。Phase 7。--cold-wavecal で ver 8.2 と同じ解き方。候補と選んだ理由は wavecal_blue_cands.csv
 #           較正用フレームが欠けた夜も止めない: dark・flat・comp は近い夜から借り（cal_borrow.py、borrowed_cal.csv に記録）、
 #           標準星が無い夜は波長較正までで止める（Phase 8〜10 を飛ばす）。--no-borrow で以前と同じく止める
+#ver 8.4 2026/12/21 S. Urabe
+#           大気吸収線による波長の補正に --telluric adaptive を追加（既定は night_split のまま）。天体ごとに、
+#           (1) 帯の中の画素の雑音が 5 % を超える暗い星は、雑音が 5 % 以下になる枚数を足してから δ を測る、
+#           (2) 3 帯の δ が 1 枚ごとにそろって動く（相関 0.5 以上）ときは本物のずれとして 1 枚ごとに引く、
+#           (3) それ以外は時刻 ±15 分（30 分の窓）で平均して引く。傾きは夜で 1 つ、誤差は δ の実測のばらつきから。
+#           根拠は analysis/telluric/（stack_test.py ほか、4 夜・11 組）。判定の記録は telluric_night.csv の adaptive_* 列
 #
 # ex) python anascat_v8.py 20230723 [--db /data/data/scat_alpy] [--telluric night_split] [--jobs 8] [--no-plots] [--save-2d]
 import sys
@@ -444,7 +450,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description='SCAT (Alpy 600) の 1 夜分を一次処理から等価幅測定まで解析する（高速版）')
     ap.add_argument('dir_date', help='夜のディレクトリ名（例: 20230723）')
     ap.add_argument('--db', default=None, help='夜のディレクトリが並ぶ親ディレクトリ（省略時は既知のマシンの場所を探す）')
-    ap.add_argument('--telluric', default='night_split', choices=['night_split', 'night', 'night_A', 'trend', 'frame', 'off'], help='大気吸収線による波長補正（既定 night_split: 赤い側は 3 帯の直線、青い側は直線の Hα での値を一定で）')
+    ap.add_argument('--telluric', default='night_split', choices=['night_split', 'adaptive', 'night', 'night_A', 'trend', 'frame', 'off'], help='大気吸収線による波長補正（既定 night_split: 赤い側は 3 帯の直線、青い側は直線の Hα での値を一定で。adaptive: 星の明るさと 1 枚ごとの揺れに合わせて、足してから測る・30 分の窓で均す・1 枚ごとに引くを天体ごとに選ぶ（ver 8.4））')
     ap.add_argument('--upto', type=int, default=12, help='この Phase まで実行する（既定 12 = 全部）')
     ap.add_argument('--jobs', type=int, default=None, help='並列に処理するプロセスの数（既定: CPU 数 − 1, 最大 8）')
     ap.add_argument('--no-plots', dest='plots', action='store_false', help='確認用の図（1 フレーム 9 枚）を作らない')
