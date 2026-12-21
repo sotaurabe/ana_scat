@@ -40,6 +40,20 @@
             高度や星像の幅では説明できなかった。2 帯から傾きを決めると星ごとに数 Å/1000 Å の見かけの傾きを拾い、Hβ より青い側へ
             外挿すると数 Å の誤差になる。O2 A は帯が最も深く、近くの comp の解の残差も 0.1 Å 以下なので、O2 A だけを使う。
   'off'   … 補正しない（comp だけ）。測定と記録は行う。
+  'adaptive' … ver 8.4（2026-12-21〜）。星の明るさと露光時間に合わせて、δ の測り方と均し方を天体ごとに自動で選ぶ（adaptive_solution）。
+            検証は analysis/telluric/stack_test.py, stack_all_figs.py, tradeoff_figs.py（4 夜・11 組）。
+            1. 帯の中の画素の雑音（隣り合うフレームの差から実測）が NOISE_MAX = 5 % を超える天体は、1 枚では当てはめが崩れる
+               （5 % 以下の 8 組は 3 帯がそろわないフレームが 0〜7 %、15 % で 28 %、28 % で 48 %）。
+               雑音が 5 % 以下になる枚数 N =（雑音 / 5 %）² ずつ、時間で隣り合うフレームを足してから δ を当てる。
+            2. 3 帯の δ が 1 枚ごとにそろって動くか（隣り合うフレームの差の、帯どうしの相関の平均）を見る。
+               JITTER_R = 0.5 以上なら、ずれは雑音ではなく本物（スリットの中の星の位置の揺れなど）なので、1 枚ごとの値を引く
+               （露光 10 s の σ Gem で 0.74。ほかの 7 組は −0.06〜0.11）。
+            3. それ以外は、時刻 ±WINDOW_MIN/2（既定 30 分）の窓で δ を平均して引く。窓が短いと雑音が残り、長いと夜の中の
+               本物の変化を取りこぼす。一つ抜き予測の誤差はどの組も 20〜40 分で最小（2 時間の夜では 40 分より長いと悪化）。
+            どの場合も、傾き δ₁ は夜で 1 つに固定し、フレーム（またはグループ）ごとには Hα での値 δ₀ のずれだけを 3 帯の重み付き平均で決める
+            （1 枚の直線で Hα へ外挿すると誤差が 2.6 倍に広がるため）。青い側は 'night_split' と同じく Hα での値を一定で掛ける。
+            誤差は当てはめの誤差ではなく、δ の実測のばらつき（隣り合う差）を窓の中の枚数で割ったもの（当てはめの誤差は積算しても
+            残差の共通の形で下げ止まり、実際のばらつきの約 2 倍に出る）。
 
 誤差の分け方（telluric_night.csv）
   ・夜で共通の誤差: err_night_stat_A（帯ごとの中央値の誤差を直線の外挿に伝えたもの）と
@@ -293,3 +307,133 @@ def apply_split(lam_obs, d0, d1_per_A, d_blue):
 def apply(lam_obs, d0, d1_per_A):
     """λ_corr = λ − δ(λ)。λ は観測者の系（太陽系重心補正の前）の波長。"""
     return lam_obs - (d0 + d1_per_A * (lam_obs - HA))
+
+
+
+# ---------------------------------------------------------------- 'adaptive'（ver 8.4）
+NOISE_MAX = 5.0       # [%] 1 回の当てはめに使うスペクトルの、帯の中の画素の雑音の上限
+JITTER_R = 0.5        # 3 帯の δ の、隣り合うフレームの差の相関（3 組の平均）がこれ以上なら 1 枚ごとに引く
+WINDOW_MIN = 30.0     # [分] δ を平均する窓の幅
+JITTER_MIN_FRAMES = 10
+
+
+def pixel_noise_pct(results):
+    """帯の中の画素の雑音 [%]（1 枚）。隣り合うフレームの、連続光で割ったカウントの差 /√2 のロバストな標準偏差を、帯と組で中央値にする。
+    フレームの順は時刻順にしておくこと。"""
+    vals = []
+    for b, (lo, hi) in BANDS.items():
+        for r0, r1 in zip(results[:-1], results[1:]):
+            m = (r0['lam_obs'] > lo) & (r0['lam_obs'] < hi)
+            if m.sum() < 15 or len(r1['counts']) != len(r0['counts']):
+                continue
+            y0, y1 = r0['counts'][m].astype(float), r1['counts'][m].astype(float)
+            if np.median(y0) <= 0 or np.median(y1) <= 0:
+                vals.append(np.inf); continue
+            d = (y1 / np.median(y1) - y0 / np.median(y0)) / np.sqrt(2)
+            vals.append(1.4826 * np.median(np.abs(d - np.median(d))))
+    return 100.0 * float(np.median(vals)) if vals else np.nan
+
+
+def _pseudo_sol(r):
+    """wave() の戻り値（画素 pix・波長 lam_obs・帯の中心での線の形 tell_shape）から、fit_band が使う sol の代わりを作る。
+    lam_obs は赤い側（帯のある 6800 Å 以上）では comp の解そのもの。"""
+    pix, lam = np.asarray(r['pix'], float), np.asarray(r['lam_obs'], float)
+    o = np.argsort(lam)
+    shapes = r['tell_shape']
+    return {'pix2lam': lambda x: np.interp(x, pix, lam), 'lam2pix': lambda l: np.interp(l, lam[o], pix[o]),
+            'basis': {'shape': lambda lc: shapes[min(shapes, key=lambda k: abs(float(k) - lc))]}}
+
+
+def _offsets(rows, d0, d1):
+    """帯の δ から、夜の直線 d0 + d1(λ − Hα) に対する Hα でのずれ o（3 帯の重み付き平均）とその誤差を返す。"""
+    num, den = 0.0, 0.0
+    for b in BANDS:
+        d, e = rows.get(f'{b}_delta_A', np.nan), rows.get(f'{b}_delta_err_A', np.nan)
+        if rows.get(f'{b}_at_edge', True) or not (np.isfinite(d) and np.isfinite(e) and e > 0):
+            continue
+        w = 1.0 / e ** 2
+        num += w * (d - (d0 + d1 * (LAM_C[b] - HA))); den += w
+    return (num / den, 1.0 / np.sqrt(den)) if den > 0 else (np.nan, np.nan)
+
+
+def _jitter_r(rows):
+    """3 帯の δ の、隣り合うフレームの差の相関（帯の組 3 つの平均）。"""
+    D = pd.DataFrame({b: [r.get(f'{b}_delta_A', np.nan) for r in rows] for b in BANDS}).diff()
+    rs = []
+    for i, a in enumerate(BANDS):
+        for b in list(BANDS)[i + 1:]:
+            ok = D[a].notna() & D[b].notna()
+            if ok.sum() >= JITTER_MIN_FRAMES:
+                rs.append(np.corrcoef(D.loc[ok, a], D.loc[ok, b])[0, 1])
+    return float(np.mean(rs)) if rs else np.nan
+
+
+def adaptive_solution(results, window_min=WINDOW_MIN, noise_max=NOISE_MAX, jitter_r=JITTER_R):
+    """1 天体の全フレームの wave() の戻り値（時刻順）から、フレームごとに掛ける δ₀, δ₁ を決める（mode 'adaptive'）。
+    戻り値: (DataFrame（results と同じ順）, dict（天体の判定の記録）)"""
+    t = pd.to_datetime([r['row']['t_mid_utc'] for r in results])
+    tmin = np.asarray((t - t.min()).total_seconds() / 60.0)
+    info = dict(adaptive_noise_pct=pixel_noise_pct(results) if len(results) >= 2 else np.nan)
+    noise = info['adaptive_noise_pct']
+    n_stack = 1 if not np.isfinite(noise) or noise <= noise_max else int(np.ceil((noise / noise_max) ** 2))
+    n_stack = min(n_stack, len(results))
+    info['adaptive_n_stack'] = n_stack
+    # 1 回の当てはめの単位（1 枚、または時間で隣り合う n_stack 枚を足したもの）
+    if n_stack == 1:
+        units = [dict(idx=[i], row=r['row']) for i, r in enumerate(results)]
+    else:
+        units = []
+        for g0 in range(0, len(results), n_stack):
+            idx = list(range(g0, min(g0 + n_stack, len(results))))
+            if len(idx) < max(2, n_stack // 2) and units:          # 端数が少なければ前のグループに足す
+                units[-1]['idx'] += idx; idx = units[-1]['idx']; units.pop()
+            ref = results[idx[len(idx) // 2]]
+            if any(len(results[j]['counts']) != len(ref['counts']) for j in idx):
+                continue
+            tot = np.sum([results[j]['counts'] for j in idx], axis=0)
+            try:
+                row = measure_frame(_pseudo_sol(ref), pd.Series(tot, index=ref['pix']))
+            except Exception:
+                row = {}
+            units.append(dict(idx=idx, row=row))
+    rows = [u['row'] for u in units]
+    tu = np.array([tmin[u['idx']].mean() for u in units])
+    ns = night_solution(pd.DataFrame(rows)) if rows else {}
+    d0n, d1n = ns.get('delta0_A', np.nan), ns.get('delta1_A_per_1000A', np.nan) / 1000.0
+    info.update(adaptive_delta0_night_A=d0n, adaptive_delta1_A_per_1000A=d1n * 1000)
+    out = pd.DataFrame(index=range(len(results)), columns=['adaptive_branch', 'delta0_A', 'delta1_A_per_1000A', 'err_A', 'n_in_window'], dtype=object)
+    if not np.isfinite(d0n):
+        out['adaptive_branch'] = 'none'; info['adaptive_branch'] = 'none'
+        return out, info
+    o = np.array([_offsets(r, d0n, d1n) for r in rows])           # (nunit, 2): ずれ と 当てはめの誤差
+    ok = np.isfinite(o[:, 0])
+    # δ の実測のばらつき（1 単位あたり）: 隣り合う差 /√2 のロバストな標準偏差（夜の中のゆっくりした変化はほぼ打ち消される）
+    dd = np.diff(o[ok, 0]) / np.sqrt(2)
+    s1 = 1.4826 * float(np.median(np.abs(dd - np.median(dd)))) if len(dd) >= 3 else float(np.nanmedian(o[:, 1]))
+    info['adaptive_sigma_unit_A'] = s1
+    jr = _jitter_r(rows) if n_stack == 1 and len(rows) >= JITTER_MIN_FRAMES + 1 else np.nan
+    info['adaptive_jitter_r'] = jr
+    branch = 'frame' if np.isfinite(jr) and jr >= jitter_r else ('stack' if n_stack > 1 else 'window')
+    info['adaptive_branch'] = branch
+    for k, u in enumerate(units):
+        if branch == 'frame':
+            if ok[k]:
+                off, n, err = o[k, 0], 1, o[k, 1]
+            else:                                                     # 測れなかったフレームは窓の平均で
+                m = ok & (np.abs(tu - tu[k]) <= window_min / 2)
+                off, n = (float(np.mean(o[m, 0])), int(m.sum())) if m.any() else (0.0, 0)
+                err = s1 / np.sqrt(n) if n else np.nan
+        else:
+            m = ok & (np.abs(tu - tu[k]) <= window_min / 2)
+            if m.sum() >= 3:                                          # 4σ を外れる単位は除いて平均
+                v = o[m, 0]; med = np.median(v)
+                keep = np.abs(v - med) <= 4 * max(s1, 1e-6)
+                off, n = float(np.mean(v[keep])), int(keep.sum())
+            elif m.any():
+                off, n = float(np.mean(o[m, 0])), int(m.sum())
+            else:
+                off, n = 0.0, 0
+            err = s1 / np.sqrt(n) if n else np.nan
+        for i in u['idx']:
+            out.loc[i] = [branch, d0n + off, d1n * 1000, err, n]
+    return out, info

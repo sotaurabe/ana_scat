@@ -324,16 +324,18 @@ def wave(name_1dim, name_1dim_comp, date_time, exp_time, name_wave, Star_name, t
 	v_corr = _barycentric_vcorr(Star_name, t_mid)
 	bary = dict(Name_1dim=name_1dim, Star_name=Star_name, t_mid_utc=t_mid.isot, jd_mid=t_mid.jd, v_corr_kms=v_corr, dlam_ha_A=6562.8 * v_corr / _C_KMS)
 	row = dict(Name_wave=name_wave, Name_1dim=name_1dim, Star_name=Star_name, t_mid_utc=t_mid.isot, v_corr_kms=v_corr)
-	if telluric in ('night', 'night_split', 'night_A', 'frame', 'trend'):
+	if telluric in ('night', 'night_split', 'night_A', 'frame', 'trend', 'adaptive'):
 		try:
 			row.update(telluric_corr.measure_frame(sol, sr_source))
 		except Exception as e:
 			print('  [telluric] measure failed: ' + str(e))
 	res = dict(name_wave=name_wave, name_1dim=name_1dim, lam_obs=lam_obs, counts=sr_source.values, v_corr=v_corr, row=row,
-	           func=func, qc=qc_row, bary=bary, blue_alt=blue_alt,
+	           func=func, qc=qc_row, bary=bary, blue_alt=blue_alt, pix=src_pix,
+	           # 'adaptive' で暗い天体のフレームを足してから測り直すときに使う、帯の中心での線の形（telluric_corr._pseudo_sol）
+	           tell_shape={0.5 * (lo + hi): tuple(float(v) for v in sol['basis']['shape'](0.5 * (lo + hi))) for lo, hi in telluric_corr.BANDS.values()},
 	           warm=dict(red=dict(theta=sol['theta'], active=sol['active']),   # 同じ天体のほかのフレームの出発点に使う（anascat_v8 の Phase 7）
 	                     blue=(dict(theta=joined['blue']['theta'], active=joined['blue']['active']) if joined['blue'] is not None else None)))
-	if telluric in ('night', 'night_split', 'night_A', 'trend'):
+	if telluric in ('night', 'night_split', 'night_A', 'trend', 'adaptive'):
 		return res, sol
 	lam = lam_obs
 	if telluric == 'frame' and row.get('n_band', 0) >= 2 and np.isfinite(row.get('delta_ha_frame_A', np.nan)):

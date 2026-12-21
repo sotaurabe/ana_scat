@@ -65,6 +65,20 @@ comp は夜の始めにまとめて撮るので、天体を撮るときには**�
 - 検証の記録は [`analysis/wavecal_blue/`](analysis/wavecal_blue/)（`rv_slope.py`, `blue_offset_eval.py`, `make_figs8.py` など）。
   `night`（全波長で直線）と `night_A`（O₂ A だけ・傾きなし。2026-12-04 に試して Hα では不適と分かった）も選べる。
 
+**ver 8.4（2026-12-21）: `--telluric adaptive` を追加（既定は `night_split` のまま）。**
+星の明るさと露光時間によって、1 枚の δ の精度は 10 倍以上違います。`adaptive` は天体ごとに、δ の測り方と均し方を自動で選びます。
+
+<img src="docs/figs/fig_telluric_adaptive_flow.png" width="760">
+
+*図 7′. `--telluric adaptive` の流れ（左）と、それぞれの処理・閾値を選んだ理由（右）。draw.io の元ファイルは [`analysis/telluric/flow/telluric_adaptive_flow.drawio`](analysis/telluric/flow/telluric_adaptive_flow.drawio)。*
+
+- **暗い星は足してから測る**: 帯の中の画素の雑音（隣り合うフレームの差から実測）が 5 % を超えると、1 枚では当てはめが崩れる。雑音が 5 % 以下になる N =（雑音 / 5 %）² 枚ずつ足してから δ を測る。
+- **1 枚ごとの本物の揺れは 1 枚ごとに引く**: 3 帯の δ が隣り合うフレームでそろって動く（相関 0.5 以上）ときは、スリットの中の星の位置の揺れなどの本物のずれ。露光 10 s の σ Gem で見られた。
+- **それ以外は 30 分の窓で均す**: 短いと雑音が残り、長いと夜の中の変化を取りこぼす。窓の長さは Hα の時間分解能とは別なので、均しても時間分解能は落ちない。
+- どの場合も、傾き δ₁ は夜で 1 つに固定し、Hα での値だけをフレームごとに決める（1 枚の直線で外挿すると誤差が 2.6 倍に広がるため）。青い側は `night_split` と同じく一定。
+- 誤差は当てはめの誤差ではなく δ の実測のばらつきから出す（`telluric_frames.csv` の `adaptive_err_A`）。
+- 検証の記録は [`analysis/telluric/`](analysis/telluric/)（`stack_test.py`, `stack_all_figs.py`, `tradeoff_figs.py`。4 夜・11 組）。
+
 ### ③ 処理速度
 
 <img src="docs/figs/fig_speed_phase_bars.png" width="760">
@@ -117,6 +131,9 @@ python anascat_v8.py 20220903 --db /path/to/DB --start 7
 
 # 大気吸収線の補正を夜の中の時間変化も含めて掛ける
 python anascat_v8.py 20220903 --db /path/to/DB --telluric trend
+
+# 星の明るさと 1 枚ごとの揺れに合わせて、補正の測り方と均し方を天体ごとに選ぶ（ver 8.4）
+python anascat_v8.py 20220903 --db /path/to/DB --start 7 --telluric adaptive
 ```
 
 | オプション | 意味 | 既定 |
@@ -125,7 +142,7 @@ python anascat_v8.py 20220903 --db /path/to/DB --telluric trend
 | `--db` | 夜のディレクトリが並ぶ親ディレクトリ | 既知の観測マシンの場所を探す |
 | `--jobs N` | 並列に処理するプロセスの数 | CPU 数 − 1（最大 8） |
 | `--no-plots` | 確認用の図を作らない | 作る |
-| `--telluric` | 大気吸収線による波長補正。`night_split`: 赤い側は 3 帯を通る直線、青い側（Hβ〜Hδ）は直線の Hα での値を一定で / `night`: 天体ごとに夜の平均で 3 帯を通る 1 本の直線を全波長に / `night_A`: O₂ A の夜の中央値だけを傾きなしで / `trend`: 時刻の 1 次式 / `frame`: フレームごと / `off`: 補正しない（測定だけ） | `night_split` |
+| `--telluric` | 大気吸収線による波長補正。`night_split`: 赤い側は 3 帯を通る直線、青い側（Hβ〜Hδ）は直線の Hα での値を一定で / `adaptive`（ver 8.4）: 天体ごとに、暗ければ（帯の画素の雑音 > 5 %）足してから測り、3 帯が 1 枚ごとにそろって揺れれば（相関 ≥ 0.5）1 枚ごとに、それ以外は ±15 分の窓で平均して引く。傾きは夜で 1 つ、青い側は `night_split` と同じ / `night`: 天体ごとに夜の平均で 3 帯を通る 1 本の直線を全波長に / `night_A`: O₂ A の夜の中央値だけを傾きなしで / `trend`: 時刻の 1 次式 / `frame`: フレームごと / `off`: 補正しない（測定だけ） | `night_split` |
 | `--upto N` | Phase N まで実行 | 12（全部） |
 | `--start 1\|6\|7` | 途中の Phase から実行 | 1 |
 | `--save-2d` | v7 と同じく 2 次元 CSV も書く（確認用） | 書かない |
@@ -143,8 +160,8 @@ python anascat_v8.py 20220903 --db /path/to/DB --telluric trend
 | `df_anaew_*.csv` | Hα の等価幅・フラックス・連続光 |
 | `wavecal_qc.csv` | フレームごとの comp の当てはめの品質（残差・Hα でのずれ） |
 | `barycorr.csv` | フレームごとの太陽系重心補正の速度 |
-| `telluric_frames.csv` | フレームごとの大気吸収帯ごとのずれ δ と、実際に掛けた補正 |
-| `telluric_night.csv` | 天体ごとの帯ごとの δ の中央値と誤差（`O2_A_median_A` が `night_A` で掛ける量）。`telluric_frames.csv` の `delta_blue_applied_A` は青い側に掛けた一定値、δ₀, δ₁ と誤差（夜で共通 / フレームごと） |
+| `telluric_frames.csv` | フレームごとの大気吸収帯ごとのずれ δ と、実際に掛けた補正（`applied`）。`adaptive` では選んだ方法 `adaptive_branch`（`window` / `frame` / `stack`）、誤差 `adaptive_err_A`、平均した単位の数 `adaptive_n_in_window` |
+| `telluric_night.csv` | 天体ごとの帯ごとの δ の中央値と誤差（`O2_A_median_A` が `night_A` で掛ける量）。`adaptive` の判定（画素の雑音 `adaptive_noise_pct`、足した枚数 `adaptive_n_stack`、帯の揺れの相関 `adaptive_jitter_r`、1 単位の δ のばらつき `adaptive_sigma_unit_A`）。`telluric_frames.csv` の `delta_blue_applied_A` は青い側に掛けた一定値、δ₀, δ₁ と誤差（夜で共通 / フレームごと） |
 | `anascat_time.csv` | Phase ごとの処理時間 |
 
 ## 処理の中身（Phase ごと）

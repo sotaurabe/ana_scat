@@ -506,6 +506,7 @@ def telluric_finalize(results, telluric='night'):
 	夜で共通の補正は天体ごとに求める（天体によって望遠鏡の向き・スリット上の位置が違うため）。
 	'night_split'（既定）は赤い側に 'night' と同じ直線、青い側（≤ 5650 Å）に直線の Hα での値を一定で掛ける。
 	'night_A' は O2 A の夜の中央値だけを傾きなしで掛ける。
+	'adaptive'（ver 8.4）は天体ごとに、星の明るさと 1 枚ごとの揺れに合わせて測り方と均し方を選ぶ（telluric_corr.adaptive_solution）。
 	  telluric_frames.csv … フレームごとの帯の δ と、実際に掛けた補正
 	  telluric_night.csv  … 天体ごとの夜の δ(λ) = δ₀ + δ₁(λ − Hα) と誤差（夜で共通 / フレームごと）"""
 	if not results:
@@ -513,7 +514,7 @@ def telluric_finalize(results, telluric='night'):
 	frames = pd.DataFrame([r['row'] for r in results])
 	nights = []
 	trend = None
-	if telluric in ('night', 'night_split', 'night_A', 'frame', 'trend') and 'delta_ha_frame_A' in frames:
+	if telluric in ('night', 'night_split', 'night_A', 'frame', 'trend', 'adaptive') and 'delta_ha_frame_A' in frames:
 		trend = pd.DataFrame(index=frames.index, columns=['delta0_A', 'delta1_A_per_1000A', 'err_stat_A'], dtype=float)
 		for star, g in frames.groupby('Star_name'):
 			ns = telluric_corr.night_solution(g)
@@ -526,7 +527,23 @@ def telluric_finalize(results, telluric='night'):
 	nights = pd.DataFrame(nights)
 	if trend is not None:
 		frames['delta_ha_trend_A'] = trend['delta0_A']; frames['slope_trend_A_per_1000A'] = trend['delta1_A_per_1000A']
-	if telluric in ('night', 'night_split', 'night_A', 'trend'):
+	adapt = None
+	if telluric == 'adaptive':
+		adapt = pd.DataFrame(index=frames.index, columns=['adaptive_branch', 'delta0_A', 'delta1_A_per_1000A', 'err_A', 'n_in_window'], dtype=object)
+		info_by_star = {}
+		for star, g in frames.groupby('Star_name'):
+			order = list(pd.to_datetime(g['t_mid_utc']).sort_values().index)        # 時刻順
+			a, info = telluric_corr.adaptive_solution([results[i] for i in order])
+			a.index = order
+			adapt.loc[order] = a.values
+			info_by_star[star] = info
+		frames['adaptive_branch'] = adapt['adaptive_branch']; frames['adaptive_err_A'] = adapt['err_A'].astype(float)
+		frames['adaptive_n_in_window'] = adapt['n_in_window']
+		recs = nights.to_dict('records')
+		for ns in recs:
+			ns.update(info_by_star.get(ns['Star_name'], {}))
+		nights = pd.DataFrame(recs)
+	if telluric in ('night', 'night_split', 'night_A', 'trend', 'adaptive'):
 		sol_by_star = {r['Star_name']: r for r in nights.to_dict('records')} if len(nights) else {}
 		for r, (i, fr) in zip(results, frames.iterrows()):
 			ns = sol_by_star.get(fr['Star_name'])
@@ -541,6 +558,13 @@ def telluric_finalize(results, telluric='night'):
 				# O2 A の夜の中央値だけを傾きなしで掛ける（telluric_corr.py の 'night_A' の説明を参照）
 				dA = ns.get('O2_A_median_A', np.nan) if ns is not None else np.nan
 				d0, d1, how = (dA, 0.0, 'night_A') if np.isfinite(dA) else (0.0, 0.0, 'none')
+			elif telluric == 'adaptive':
+				# 天体ごとに選んだ方法（'window' / 'frame' / 'stack'）で決めた δ₀。傾きは夜で 1 つ。青い側は night_split と同じく δ₀ を一定で
+				a = adapt.loc[i]
+				if a['adaptive_branch'] in ('window', 'frame', 'stack') and np.isfinite(float(a['delta0_A'])):
+					d0, d1, how = float(a['delta0_A']), float(a['delta1_A_per_1000A']), 'adaptive_' + a['adaptive_branch']
+				else:
+					d0, d1, how = 0.0, 0.0, 'none'
 			elif telluric == 'trend' and trend is not None and np.isfinite(trend.loc[i, 'delta0_A']):
 				d0, d1, how = trend.loc[i, 'delta0_A'], trend.loc[i, 'delta1_A_per_1000A'], 'trend'
 			elif ns is not None and np.isfinite(ns['delta0_A']):
@@ -548,7 +572,7 @@ def telluric_finalize(results, telluric='night'):
 			else:
 				d0, d1, how = 0.0, 0.0, 'none'
 			d_blue = d0
-			if how == 'night_split':
+			if how == 'night_split' or how.startswith('adaptive_'):
 				lam = telluric_corr.apply_split(lam, d0, d1 / 1000.0, d_blue)
 			elif how != 'none':
 				lam = telluric_corr.apply(lam, d0, d1 / 1000.0)
@@ -570,6 +594,10 @@ def telluric_finalize(results, telluric='night'):
 					d0, d1, how = ns['delta0_A'], ns['delta1_A_per_1000A'], 'night_split'
 				else:
 					d0, d1, how = 0.0, 0.0, 'none'
+			elif telluric == 'adaptive':
+				print('  [telluric] %s: adaptive → %s（画素の雑音 %.1f %%、%d 枚ずつ当てる、帯の揺れの相関 %.2f、1 単位の δ のばらつき %.2f Å）' % (
+					ns['Star_name'], ns.get('adaptive_branch'), ns.get('adaptive_noise_pct', np.nan), ns.get('adaptive_n_stack', 0),
+					ns.get('adaptive_jitter_r', np.nan), ns.get('adaptive_sigma_unit_A', np.nan)))
 			elif telluric == 'night_A':
 				print('  [telluric] %s: 掛けた補正 = O2 A の δ %+.2f ± %.2f Å（傾きなし）' % (
 					ns['Star_name'], ns.get('O2_A_median_A', np.nan), ns.get('O2_A_median_err_A', np.nan)))
