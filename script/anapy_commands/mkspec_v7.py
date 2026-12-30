@@ -329,7 +329,7 @@ def wave(name_1dim, name_1dim_comp, date_time, exp_time, name_wave, Star_name, t
 		joined = wavecal_atlas.fit_comp_joined(sr_mean, red=sol, prev=prev_blue, starts=blue_starts)
 	qc_row.update(blue_ok=joined['blue_ok'], blue_rel_resid=(joined['blue_qc']['rel_resid'] if joined['blue_qc'] else np.nan))
 	if not joined['blue_ok']:
-		print('  [wavecal QC] ' + name_1dim_comp + ': 青い側の解が失敗（青い側は赤い解の外挿のまま）')
+		print('  [wavecal QC] ' + name_1dim_comp + ': 青い側の解が失敗（青い側は全夜共通の曲線を使う）')
 	lam_obs = joined['pix2lam'](src_pix)
 	t_mid = Time(str(date_time).replace('/', '-'), scale='utc') + float(exp_time) / 2.0 * u.s
 	v_corr = _barycentric_vcorr(Star_name, t_mid)

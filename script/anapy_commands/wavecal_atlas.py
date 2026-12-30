@@ -218,7 +218,7 @@ def fnnls(AtA, Atb, P0=None, maxiter=None):
 # ---------------------------------------------------------------- 本体
 def fit_comp(sr, deg=5, shape_deg=2, lmin=LMIN, lmax=LMAX, lines=None, init=None, mask=None,
              sys_frac=SYS_FRAC, return_model=False, diagnose=False, amp_min_diag=1000.0,
-             free_wl=(), prev=None, cluster_A=CLUSTER_A):
+             free_wl=(), prev=None, cluster_A=CLUSTER_A, prior=None):
     """comp 1 本から波長解を求める。
 
     sr        : pandas.Series（index = pix, 値 = カウント）
@@ -345,7 +345,10 @@ def fit_comp(sr, deg=5, shape_deg=2, lmin=LMIN, lmax=LMAX, lines=None, init=None
 
     def resid(th):
         M, a = solve_amp(th)
-        return (d - M @ a) * wgt
+        r_ = (d - M @ a) * wgt
+        if prior is not None:          # (2026/12/30 ver 8.3.2) 波長 prior[0] が来る画素を prior[1] の近くに縛る（prior[2]: 1 画素のずれの重み）
+            r_ = np.r_[r_, prior[2] * (L.legval(tl(prior[0]), th[:deg + 1]) - prior[1])]
+        return r_
 
     if prev is not None and len(prev['theta']) == deg + 1 + 3 * ns + 2 + ne_par and not free_wl:
         th0 = prev['theta'].copy()
@@ -496,7 +499,19 @@ NE_MIN_BLUE, AR2_MIN_BLUE = 500, 300       # 青い側で使う Ne I / Ar II の
 # 初期解 = 赤い解 + b t + c t² + d t³（t = (λ − 5750 Å)/1000 Å, λ < 5750 Å のみ）。
 # 2023-10-28 と 2023-12-22 の comp で Ar I の並びとの相関が最大になる (b, c, d) を探した値の平均（analysis/wavecal_blue/identify.py）。
 # この固定値から当てても、夜ごとに探した初期値と同じ解に収束した（Balmer の位置の差 < 0.01 pix, blue_init_test.py）。
-BLUE_INIT = (-31.0, -28.5, -16.0)
+BLUE_INIT = (-31.0, -28.5, -16.0)          # ver 8.3.1 まで。blue_init='fixed' のときだけ使う
+# (2026/12/30 ver 8.3.2) 上の固定の補正は、比較光の線の幅が広い 2020-02〜2022-04 の夜では Hγ で ~30 Å 足りず、156 夜中 155 夜で Hγ・Hδ が
+# 別の線の並びに合ってしまっていた。赤い解を青い側へ延ばした値は、線の形しだいで夜ごとに 30 Å 以上変わるため。
+# 一方、Hα から青い線までの画素の距離は、赤い側の縮尺でそろえるとどの年もほぼ同じ（装置の分散そのもの）。そこで、この共通の曲線を出発点にする:
+#   λ = polyval(MASTER_C, u/1000)、u = (p − p_Hα) × MASTER_SPAN / (p_7245 − p_5852)
+# 係数は 2016〜2026 年の 697 夜の標準星の Balmer 線（Hβ〜H8）と赤い解の位置に、外れ（> 5 Å）を除いて 5 次式を当てた値（analysis/wavecal_blue_2020/）
+MASTER_C = (20.98973513, 79.58160536, 26.03847024, -114.67285365, 2421.79181086, 6562.77318827)
+MASTER_SPAN = 575.66256                    # 5852.49 Å と 7245.17 Å の間の画素数（全夜の中央値）
+PRIOR_GRID = np.arange(3900.0, 5601.0, 100.0)   # 共通の曲線への縛りをかける波長 [Å]
+# 縛りの強さ（1 画素のずれの重み）。線が細い夜は比較光が正確なので弱く、線が太く重なる夜は比較光だけでは決まらないので強くする。
+# Hα での比較光の線の FWHM が PRIOR_FWHM[0] 以下で PRIOR_W[0]、PRIOR_FWHM[1] 以上で PRIOR_W[1]、間は対数でつなぐ（analysis/wavecal_blue_2020/tune_prior.py）
+PRIOR_FWHM, PRIOR_W = (12.5, 16.0), (5.0, 100.0)
+MASTER_UMIN = -1070.0                      # 曲線を決めた範囲の青い端（H8 付近）。ここより青い側は傾きを一定にして延ばす
 
 
 def load_blue_lines():
@@ -515,11 +530,19 @@ def load_blue_lines():
 _BLUE_LINES = None
 
 
-def fit_comp_joined(sr, red=None, deg=BLUE_DEG, prev=None, starts=(0.0,)):
+def master_lambda(red, p):
+    """赤い解 red の Hα の位置と縮尺から、共通の曲線で画素 p の波長 [Å] を見積もる（青い解の出発点）。"""
+    a, h, b = np.asarray(red['lam2pix'](np.array([5852.4878, HA, 7245.1665])), dtype=float)
+    u = (np.asarray(p, dtype=float) - h) * MASTER_SPAN / (b - a)
+    e = np.maximum(u, MASTER_UMIN) / 1000.0
+    return np.polyval(MASTER_C, e) + np.polyval(np.polyder(np.array(MASTER_C)), MASTER_UMIN / 1000.0) * np.minimum(u - MASTER_UMIN, 0.0) / 1000.0
+
+
+def fit_comp_joined(sr, red=None, deg=BLUE_DEG, prev=None, starts=(0.0,), blue_init='master', prior_w=None):
     """赤い解（fit_comp の既定）と青い解をつないだ波長解。
     red: 同じ comp の fit_comp の結果（無ければ当てる）。
     戻り値 dict: pix2lam（つないだ解）, red, blue（青い解。失敗したら None）, blue_ok, blue_qc。
-    青い解が失敗したときは赤い解だけを返す（blue_ok=False）。5850 Å より赤い側はどちらでも赤い解と同じ。
+    青い解が失敗したとき（blue_ok=False）は、青い側に共通の曲線 master_lambda を使う（blue_init='fixed' なら赤い解の外挿）。5850 Å より赤い側はどちらでも赤い解と同じ。
     prev: 青い解の出発点（同じ夜・同じ天体の別のフレームの青い解の theta と active）。
     starts: 初期解を 5850 Å より青い側でずらす量 [Å] の組。複数なら全部から解き、残差（rel_resid）が最小の解を採る。
       (2026/12/12) 青い解は出発点によって Hγ の位置が最大 ~1.5 px 違う答えに落ちることがある（局所解）。"""
@@ -529,16 +552,26 @@ def fit_comp_joined(sr, red=None, deg=BLUE_DEG, prev=None, starts=(0.0,)):
     if _BLUE_LINES is None:
         _BLUE_LINES = load_blue_lines()
     b, c, d = BLUE_INIT
+    if prior_w is None:
+        prior_w = float(np.exp(np.interp(red['qc']['fwhm_A_ha'], PRIOR_FWHM, np.log(PRIOR_W))))
+    prior = None
+    if blue_init == 'master' and prior_w > 0:
+        pg = sr.index.values.astype(float); wg = master_lambda(red, pg)
+        prior = (PRIOR_GRID, np.interp(PRIOR_GRID, wg, pg), prior_w)
 
     def make_f0(sh):
         def f0(p):
-            w = red['pix2lam'](p); t = (w - LMIN) / 1000.0
+            w = red['pix2lam'](p)
+            if blue_init == 'master':
+                u = np.clip((w - 5750.0) / 200.0, 0.0, 1.0); u = u * u * (3 - 2 * u)      # 5750〜5950 Å で赤い解へなめらかに移る
+                return (1 - u) * (master_lambda(red, p) + sh) + u * w
+            t = (w - LMIN) / 1000.0
             return w + np.where(w < LMIN, b * t + c * t ** 2 + d * t ** 3 + sh, 0.0)
         return f0
     blue, ok = None, False
     for sh in starts:
         try:
-            bl = fit_comp(sr, deg=deg, lmin=BLUE_LMIN, lmax=BLUE_LMAX, lines=_BLUE_LINES, init=make_f0(sh), prev=prev)
+            bl = fit_comp(sr, deg=deg, lmin=BLUE_LMIN, lmax=BLUE_LMAX, lines=_BLUE_LINES, init=make_f0(sh), prev=prev, prior=prior)
         except Exception:
             continue
         o = bool(bl['qc'].get('success', True)) and bl['qc']['rel_resid'] < 0.05
@@ -546,14 +579,14 @@ def fit_comp_joined(sr, red=None, deg=BLUE_DEG, prev=None, starts=(0.0,)):
             blue, ok = bl, o
     if prev is not None and not ok:
         # 出発点（ほかのフレームの解）から解いて失敗したら、出発点を使わずに複数の初期解から解き直す
-        return fit_comp_joined(sr, red=red, deg=deg, prev=None, starts=(-4.0, -2.0, 0.0, 2.0, 4.0))
+        return fit_comp_joined(sr, red=red, deg=deg, prev=None, starts=(-4.0, -2.0, 0.0, 2.0, 4.0), blue_init=blue_init, prior_w=prior_w)
     j0, j1 = JOIN_A
 
     def pix2lam(p):
         lr = red['pix2lam'](p)
-        if not ok:
+        if not ok and blue_init != 'master':
             return lr
-        lb = blue['pix2lam'](p)
+        lb = blue['pix2lam'](p) if ok else master_lambda(red, p)    # (ver 8.3.2) 解けなければ、赤い解の外挿ではなく共通の曲線を使う
         u = np.clip((lr - j0) / (j1 - j0), 0.0, 1.0); w = u * u * (3 - 2 * u)
         return (1 - w) * lb + w * lr
     return dict(pix2lam=pix2lam, red=red, blue=blue, blue_ok=ok, blue_qc=(blue['qc'] if blue is not None else None))
