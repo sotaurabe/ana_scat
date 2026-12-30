@@ -16,6 +16,11 @@
 #           Hγ・Hβ の位置が最もそろう候補）。Phase 7。--cold-wavecal で ver 8.2 と同じ解き方。候補と選んだ理由は wavecal_blue_cands.csv
 #           較正用フレームが欠けた夜も止めない: dark・flat・comp は近い夜から借り（cal_borrow.py、borrowed_cal.csv に記録）、
 #           標準星が無い夜は波長較正までで止める（Phase 8〜10 を飛ばす）。--no-borrow で以前と同じく止める
+#ver 8.3.1 2026/12/30 S. Urabe
+#           途中で止まっていた 35 夜を直す。成功していた夜の計算は変えない:
+#           ・光の入った dark・点いていない flat を除き、近い夜から借りる（cal_check.py、BADCAL.log）。借りるときはカメラが同じ夜に限る
+#           ・ATIK-420 で撮った夜（2018-10-30〜11-07）の画像の範囲と波長解に対応
+#           ・星が写っていないフレーム、標準星の失敗、Hα の当てはめの失敗で、夜ごと止まらない
 #
 # ex) python anascat_v8.py 20230723 [--db /data/data/scat_alpy] [--telluric night_split] [--jobs 8] [--no-plots] [--save-2d]
 import sys
@@ -98,8 +103,10 @@ def _job_onedim(job):
             arr = mkspec.reduce_frame(first_name, exp, _CAL, PIXX_MIN, PIXX_MAX, PIXY_MIN, PIXY_MAX,
                                       _OPT['save2d'], name_trim, name_dark, name_flat)
         r = mkspec.onedim(arr, _CAL['rows'], _CAL['cols'], _CAL['comp_flat'], name_1dim, name_1dim_comp, plots=_OPT['plots'])
-    except RuntimeError as e:
-        r = dict(ok=False, error=str(e), redchi2_1dim=np.nan, sig1500=np.nan)
+    except (RuntimeError, KeyError, ValueError, IndexError) as e:
+        # (2026/12/30) 星が写っていないフレームでは、星の位置の直線が画像の外に出て KeyError になる。以前は夜ごと止まっていた
+        r = dict(ok=False, error='{}: {}'.format(type(e).__name__, e), redchi2_1dim=np.nan, sig1500=np.nan)
+        print('  [1dim] 1 次元化できないので除く: {} （{}）'.format(name_1dim, r['error']), flush=True)
     print(name_1dim, flush=True)
     return name_flat, name_1dim, r
 
@@ -204,6 +211,14 @@ def ana(dir_date, dir_DB=None, telluric='night_split', upto=12, jobs=None, plots
                 lack = json.load(f)
             if lack['n_object'] == 0 or not borrow or not cal_borrow.borrow(dir_DB, dir_date, lack):
                 break
+        # (2026/12/30) 借りられる dark が無ければ、その夜の露光の近い dark（2 倍以内）で代用する（2019-12-23 の 480 秒）。
+        # 暗電流は小さく（600 秒と 3 秒の dark の差は ~20 ADU）、一様な差はスカイ引きで消える
+        if os.path.isfile(lack_json) and borrow:
+            with open(lack_json) as f:
+                lack = json.load(f)
+            if lack['n_object'] and lack['comp'] and lack['flat'] and lack['dark_missing_exp']:
+                df_info_mod.make(dir_date, allow_no_std=True, dark_factor=2.0)
+                os.chdir(dir_DB)
         # 較正画像が欠けていれば df_info_v5 は夜のディレクトリに LACK.log を書く。
         # (2026/12/12) 以前は終了コード 0 で終わっていたので、全夜を流すスクリプトが成功と区別できなかった。終了コード 3 で知らせる。
         if os.path.isfile(os.path.join(night_dir, 'LACK.log')):
@@ -395,6 +410,12 @@ def _phase8to12(T, dir_date, upto, start, plots=True):
     if not (pd.read_csv('df_info.csv', index_col=0)['Head_name'] == 'standard_median').any():
         print('標準星が無い夜なので、強度較正・等価幅（Phase 8〜10）を飛ばします', flush=True)
         return
+    # (2026/12/30) 標準星はあるが、1 次元化か波長較正に失敗した夜も同じ扱いにする（以前は FileNotFoundError で止まっていた）
+    d = pd.read_csv('df_info.csv', index_col=0)
+    name = d.loc[d['Head_name'] == 'standard_median', 'Name_wave'].iloc[0]
+    if not isinstance(name, str) or not os.path.exists(name) or len(pd.read_csv(name)) < 100:
+        print('標準星の波長較正ができていないので、強度較正・等価幅（Phase 8〜10）を飛ばします', flush=True)
+        return
     # 8. 標準星で関数作成（v7 と同じ）
     T.start('Phase8: Making function for flux calibration')
     from anapy_commands import func_standard_cal
@@ -423,7 +444,10 @@ def _phase8to12(T, dir_date, upto, start, plots=True):
         if star_name == 'WR140' or star_name == 'SWIFT J0243.6+6124':
             print('Skip Star --> ', star_name)
         else:
-            anaew.ana(star_name, 'ha', str(3), str(20))
+            try:
+                anaew.ana(star_name, 'ha', str(3), str(20))
+            except Exception as e:     # (2026/12/30) 1 つの天体の失敗で、残りの天体を止めない
+                print('  [EW] {}: 等価幅を測れない（{}: {}）'.format(star_name, type(e).__name__, e), flush=True)
     if upto < 11:
         return
 

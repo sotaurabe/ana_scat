@@ -42,6 +42,11 @@ LINELIST = os.path.join(HERE, 'data', 'nist_NeI_ArI_5600_8000.csv')
 COARSE_NIST = [5852.4878, 6965.4307, 7067.2181, 7272.9359, 7383.9805, 7503.8691, 7635.1060, 7724.0]
 
 LMIN, LMAX = 5750.0, 7800.0    # 当てはめる波長範囲 [Å]
+# (2026/12/30) ATIK-420（2018-10-30〜11-07）は赤い端が ~7390 Å で切れる（ラベル 2118 まで。460ex は 2748 まで）。
+# 初期解は、写っている 4 本（Ne 5852、Ar 6965・7067・7273）から求める
+SHORT_PIX = 2300               # 画素のラベルがここまで無い画像は、短い範囲とみなす
+SHORT_LMAX = 7340.0            # 短い画像で当てはめる範囲の赤い端 [Å]
+COARSE_SHORT = [(1460, 5852.4878), (1933, 6965.4307), (1977, 7067.2181), (2068, 7272.9359)]   # (線のおよその位置, 波長)
 CLUSTER_A = 4.5                # これより近い NIST 線は 1 つの成分にする [Å]（FWHM ~11 Å の約 0.4 倍）
 SYS_FRAC = 0.02                # モデルの系統誤差（カウントの 2%）。強い線だけで形が決まらないようにする
 HA = 6562.8
@@ -123,6 +128,13 @@ def _gcf(x, A, mu, sig, c):
 
 def initial_solution(sr, pix_lo=1300, pix_hi=2300):
     """mkspec_v5 の Step 1 と同じ手順（pix 1300–2300 の強い 8 本 → 3 次式）。線の波長だけ NIST の値。"""
+    if sr.index.max() < SHORT_PIX:
+        mu = []
+        for p0, _ in COARSE_SHORT:
+            p = sr.loc[p0 - 20:p0 + 20].idxmax(); d = sr.loc[p - 9:p + 9]
+            popt, _ = curve_fit(_gcf, d.index.values.astype(float), d.values, p0=[d.max() - d.min(), p, 2, d.min()], maxfev=20000)
+            mu.append(popt[1])
+        return np.poly1d(np.polyfit(mu, [w for _, w in COARSE_SHORT], 2)), np.array(mu)
     s2 = sr.loc[pix_lo:pix_hi]
     pk = []
     for _ in range(8):
@@ -219,6 +231,8 @@ def fit_comp(sr, deg=5, shape_deg=2, lmin=LMIN, lmax=LMAX, lines=None, init=None
     diagnose  : True なら anchor ごとに位置だけ動かして測り直し、波長解からのずれ resid_A を components に入れる
     """
     pix = sr.index.values.astype(float); y = sr.values.astype(float)
+    if pix.max() < SHORT_PIX:
+        lmax = min(lmax, SHORT_LMAX)
     if lines is None:
         lines = load_lines(lmin - 40, lmax + 40)
     comps = build_components(lines, cluster_A=cluster_A, free_wl=free_wl)

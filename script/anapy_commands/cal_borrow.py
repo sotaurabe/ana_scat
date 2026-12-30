@@ -58,7 +58,26 @@ def _nights_by_distance(dir_DB, night):
     return [(gap, d) for _, gap, d in sorted(out)]     # 同じ距離なら前の夜を先に
 
 
-def _find(dir_DB, night, kind, exptime=None):
+def _shape(path):
+    """画像の大きさ（行, 列）。読めなければ None。"""
+    from astropy.io import fits
+    try:
+        h = fits.getheader(path)
+        return h['NAXIS2'], h['NAXIS1']
+    except Exception:
+        return None
+
+
+def _usable(path, kind, shape):
+    """(2026/12/30) 借りてよいか: 画像の大きさ（カメラ）が同じで、光の入った dark・点いていない flat でない。"""
+    from anapy_commands import cal_check
+    try:
+        return (shape is None or _shape(path) == shape) and cal_check.problem(path, kind) is None
+    except Exception:
+        return False
+
+
+def _find(dir_DB, night, kind, exptime=None, shape=None):
     """<kind> のフレームを持つ最も近い夜を探す。dark は露光時間 exptime が同じものだけ。戻り値 (夜, 日数, [ファイル])。"""
     for gap, d in _nights_by_distance(dir_DB, night):
         dd = os.path.join(dir_DB, d)
@@ -66,6 +85,7 @@ def _find(dir_DB, night, kind, exptime=None):
         fs = [f for f in fs if _exptime(os.path.join(dd, f)) == _exptime(os.path.join(dd, f))]   # 読めない fits は借りない
         if exptime is not None:
             fs = [f for f in fs if abs(_exptime(os.path.join(dd, f)) - exptime) < 1e-6]
+        fs = [f for f in fs if _usable(os.path.join(dd, f), kind, shape)]
         if fs:
             return d, gap, fs
     return None, None, []
@@ -83,8 +103,14 @@ def borrow(dir_DB, night, lack):
     for e in lack.get('dark_missing_exp', []):
         todo.append(('dark', float(e)))
     rec = []
+    sh = None                                          # その夜の天体の画像の大きさ（違うカメラの夜からは借りない）
+    for f in sorted(os.listdir(night_dir)):
+        if f.endswith('fit') and f.split('_')[0] not in ('dark', 'comp', 'flat'):
+            sh = _shape(os.path.join(night_dir, f))
+            if sh:
+                break
     for kind, exp in todo:
-        d, gap, fs = _find(dir_DB, night, kind, exp)
+        d, gap, fs = _find(dir_DB, night, kind, exp, sh)
         if d is None:
             print('[借用] {0}{1} を借りられる夜が {2} 日以内に無い'.format(kind, '' if exp is None else ' {:g} s'.format(exp), MAX_DAYS), flush=True)
             continue

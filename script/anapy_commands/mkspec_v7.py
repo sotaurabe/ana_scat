@@ -21,6 +21,7 @@ from scipy.optimize import curve_fit
 
 from anapy_commands import wavecal_atlas
 from anapy_commands import telluric_corr
+from anapy_commands import cal_check
 from anapy_commands.mkspec_v6 import (_barycentric_vcorr, _C_KMS, _write_wave, telluric_finalize)  # noqa: F401
 from astropy.time import Time
 from astropy import units as u
@@ -31,7 +32,13 @@ def trim_fits(first_name, x_str, x_end, y_str, y_end):
 	"""fits を読み、v6 の trim と同じ範囲を切り出す。戻り値: (配列, 行のラベル, 列のラベル)。
 	v6 は CSV に書いて読み直していたので、値は整数（int64）になる。"""
 	with ft.open(first_name) as h:
+		cam = cal_check.CAMERAS.get(h[0].data.shape)
+		if cam is not None and cam['x'] is not None:      # (2026/12/30) 別のカメラ（ATIK-420）: 範囲とラベルのずれを置き換える
+			(x_str, x_end), (y_str, y_end) = cam['x'], cam['y']
+		else:
+			cam = dict(dx=0, dy=0)
 		a = np.asarray(h[0].data)[y_str:y_end, x_str:x_end]
+	y_str += cam['dy']; x_str += cam['dx']
 	if np.issubdtype(a.dtype, np.integer):
 		a = a.astype(np.int64)
 	else:
@@ -72,6 +79,10 @@ def build_calibrations(df_info, x_str, x_end, y_str, y_end, save2d=False):
 		else:
 			g = df_info[df_info['Head_name'] == key]
 			src = g[g['EXP-Time(sec)'] == exp]
+			if key == 'dark' and len(src) == 0 and len(g):    # (2026/12/30) 同じ露光の dark が無い: 露光の最も近い dark で代用（df_info_v5 の dark_factor）
+				near = min(g['EXP-Time(sec)'].unique(), key=lambda e: abs(np.log(max(e, 1e-3) / exp)))
+				src = g[g['EXP-Time(sec)'] == near]
+				print('  [dark] {0:g} 秒の dark が無いので、{1:g} 秒の dark で代用'.format(exp, near), flush=True)
 		names = src['First_name'].values
 		if len(names) == 0:
 			continue
