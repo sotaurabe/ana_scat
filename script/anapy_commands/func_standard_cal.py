@@ -40,6 +40,10 @@ for j in range(10):
     start = mask_start_list[j]
     stop = mask_stop_list[j]
     for i in sr_calib.loc[start:stop].index:
+        # (2026/12/30) スペクトルの端がマスクの中にあると、外側に補間の足場が無い（2021 年 10 月の青い端）。
+        # その画素は感度曲線に入れず、Phase 9 の外挿に任せる
+        if i < x.min() or i > x.max():
+            continue
         add =  f_interp_linear(i)
         sr_calib_drop.at[i] = add
 

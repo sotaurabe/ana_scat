@@ -254,7 +254,11 @@ def ana(star_name, line, sval, LR):
 	    return A * np.exp( - (x - mu)**2 / (2 * sigma**2))
 	parameter_initial = np.array([ycen_init, line_wl, 4])
 	 # estimate optimal parameter & parameter covariance
-	popt, pcov = curve_fit(gaussian_func, x, y, p0=parameter_initial)
+	try:
+		popt, pcov = curve_fit(gaussian_func, x, y, p0=parameter_initial)
+	except RuntimeError:  # (2026/12/30) 線が弱く収束しない天体は、理論値の位置と初期の幅を使う（以前はその夜の残りの天体ごと止まっていた）
+		print('Template の Hα の当てはめが収束しない。理論値の位置を使う')
+		popt = parameter_initial
 	PEAK=Decimal(str(popt[1])).quantize(Decimal('0'), rounding=ROUND_HALF_UP)
 	nSIG=Decimal(str(abs(float(popt[2])*float(sval)))).quantize(Decimal('0'), rounding=ROUND_HALF_UP)
 	print('peak ->', round(popt[1], 2), PEAK)
@@ -353,7 +357,12 @@ def ana(star_name, line, sval, LR):
 	        return A * np.exp( - (x - mu)**2 / (2 * sigma**2))
 	    init_pow_mod=init_pow*modv
 	    parameter_initial = np.array([init_pow_mod, init_wl, init_sig])
-	    popt, pcov = curve_fit(gaussian_func, x, y, p0=parameter_initial)
+	    try:
+	        popt, pcov = curve_fit(gaussian_func, x, y, p0=parameter_initial)
+	    except RuntimeError:  # (2026/12/30) 収束しないフレームは、山・谷が無いとき（chkGF が False）と同じ扱いにする
+	        plt.close()
+	        print('Gaussian の当てはめが収束しない ->', spec)
+	        return [np.nan, np.nan, line_wl, 5]
 		    # plot result
 	    xd = np.arange(np.min(x), np.max(x), 0.01)
 	    estimated_curve = gaussian_func(xd, popt[0], popt[1], popt[2])
@@ -384,6 +393,7 @@ def ana(star_name, line, sval, LR):
 
 	def chkGF(ave, sig, yp, n):
 		#山/谷疑惑ならTrue
+		res=False  # (2026/12/30) yp・ave が NaN のとき（使えるデータが無いフレーム）は、山・谷なしとする
 		if yp>=ave: #輝線
 			res=yp>=ave+n*sig
 			#print('yp -> ', yp, ' ave+n*sig -> ', ave+n*sig)

@@ -495,6 +495,19 @@ def wave(name_1dim, name_1dim_comp, date_time, name_wave, Star_name, telluric='o
 def _write_wave(name_wave, lam_obs, counts, v_corr):
 	"""観測者の系の波長に太陽系重心補正 λ_bary = λ (1 + v_corr/c) を掛けて、3700〜7500 Å を書く。"""
 	sr_calib = pd.Series(np.asarray(counts), index=np.asarray(lam_obs) * (1.0 + v_corr / _C_KMS))
+	if not sr_calib.index.is_monotonic_increasing:
+		# (2026/12/30) 解の端（当てはめた線の無い所）で波長が戻ることがある。Hα から両側へ、波長が増え続ける範囲だけを使う
+		lam = sr_calib.index.values
+		up = np.diff(lam) > 0
+		i0 = int(np.argmin(np.abs(lam - 6562.8)))
+		lo = i0
+		while lo > 0 and up[lo - 1]:
+			lo -= 1
+		hi = i0
+		while hi < len(up) and up[hi]:
+			hi += 1
+		print('  [wave] %s: 波長が単調でないので %.0f〜%.0f Å だけを使う' % (name_wave, lam[lo], lam[hi]), flush=True)
+		sr_calib = sr_calib.iloc[lo:hi + 1]
 	sr_calib = sr_calib.loc[3700:7500]
 	#csvで出力
 	df_calib=pd.DataFrame(sr_calib, columns=['Counts'])

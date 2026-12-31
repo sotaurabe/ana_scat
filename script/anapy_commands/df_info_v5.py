@@ -10,9 +10,11 @@ def fmt_exp(e):
 	return f'{e:g}'
 
 
-def make(obs_dir, allow_no_std=False):
+def make(obs_dir, allow_no_std=False, dark_factor=1.01):
 	"""allow_no_std=True（anascat_v8 の ver 8.2 から）: 標準星が無くても止めずに df_info を作る（標準星の中央値の行を作らない）。
-	較正画像が欠けて止まるときは、LACK.log に加えて、何が欠けているかを LACK.json に書く（cal_borrow.py が読む）。"""
+	較正画像が欠けて止まるときは、LACK.log に加えて、何が欠けているかを LACK.json に書く（cal_borrow.py が読む）。
+	dark_factor（2026/12/30）: 同じ露光時間の dark が無いとき、露光時間の比がこれ以内の dark で代用する（mkspec_v7.build_calibrations が最も近いものを使う）。
+	  既定の 1.01 は、ヘッダの露光時間が 300.001 秒のような夜（2017-10-23）のため。"""
 
 	import pandas as pd
 	import numpy as np
@@ -44,6 +46,17 @@ def make(obs_dir, allow_no_std=False):
 		ary_all_fits = [s for s in ary_all_fits if s not in bad]
 	elif os.path.isfile('BADFITS.log'):
 		os.remove('BADFITS.log')
+	# (2026/12/30 S.Urabe) 光の入った dark・ランプの点いていない flat は、無いものとして扱う（cal_check.py）。BADCAL.log に名前と理由を残す
+	from anapy_commands import cal_check
+	badcal = {s: cal_check.problem(s, s.split('_')[0]) for s in ary_all_fits if s.split('_')[0] in ('dark', 'flat')}
+	badcal = {s: w for s, w in badcal.items() if w}
+	if badcal:
+		print('使えない較正画像を {} 枚除きます（BADCAL.log）'.format(len(badcal)))
+		with open('BADCAL.log', 'w') as f:
+			f.write('\n'.join('{}: {}'.format(s, w) for s, w in badcal.items()) + '\n')
+		ary_all_fits = [s for s in ary_all_fits if s not in badcal]
+	elif os.path.isfile('BADCAL.log'):
+		os.remove('BADCAL.log')
 	num_fits=len(ary_all_fits)
 	num_columns=int(20) #今回作るcolumnの数
 	#全てnullのdf作成したいので、その準備
@@ -350,9 +363,11 @@ def make(obs_dir, allow_no_std=False):
 	ary_undark_exp=df_undark.loc[df_info['Head_name']!='dark']['EXP-Time(sec)'].unique( )
 	
 	ary_dark_exp=df_info.loc[df_info['Head_name'] .str.contains('dark')]['EXP-Time(sec)'].unique( )
+	def _has_dark(e):  # (2026/12/30) 露光時間の比が dark_factor 以内の dark があれば使う
+	    return any(d > 0 and e > 0 and max(e / d, d / e) <= dark_factor for d in ary_dark_exp) or e in ary_dark_exp
 	ary_isdark=[]
 	for i in ary_undark_exp:
-	    ary_isdark.append(i in ary_dark_exp) 
+	    ary_isdark.append(_has_dark(i))
 	isdark=np.where(bool(False) in ary_isdark, bool(False), bool(True))
 	#確認sitaStatusの報告
 	#どれかがFalseならエラー吐いてスクリプト終了必要あり
@@ -366,7 +381,7 @@ def make(obs_dir, allow_no_std=False):
 	else: #解析ErrorするのでLACK.logを作って目印を残す
 		import json  # (2026/12/12 S.Urabe) 何が欠けているかを機械が読める形でも残す（cal_borrow.py が、ほかの夜から借りるのに使う）
 		json.dump(dict(comp=bool(iscomp), flat=bool(isflat), standard=bool(isstandard), dark=bool(isdark),
-		               dark_missing_exp=sorted(float(e) for e in ary_undark_exp if e not in ary_dark_exp),
+		               dark_missing_exp=sorted(float(e) for e in ary_undark_exp if not _has_dark(e)),
 		               n_object=int(sum(1 for t in ary_stype_new if t == 'Object'))), open('LACK.json', 'w'))
 		print(Fore.RED + '=== CAUTION!! Calibration file is lacking ===' + Style.RESET_ALL )
 		errlog = open('LACK.log','w')
@@ -468,6 +483,8 @@ def make(obs_dir, allow_no_std=False):
 	df_info.loc[df_info['Head_name'] == 'comp_median', 'Name_1dim':] = np.nan
 	df_info.loc[df_info['Head_name'] == 'standard_median', 'Name_spec':] = np.nan
 	df_info.loc[df_info['Star_type'] == 'Other', 'Name_dark':] = np.nan
+	# (2026/12/30) 名前に dark などを含む試し撮り（2016-12-21 の darktest）は、天体でも較正画像でもないので解析しない
+	df_info.loc[(df_info['Status'] == 'raw') & df_info['Star_type'].isnull(), 'Name_dark':] = np.nan
 	df_info.to_csv(output)
 	os.chdir('..')
 	print('Success to make df_info')
